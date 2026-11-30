@@ -28,6 +28,8 @@ export type RfidScanRecord = {
   pin?: string;
   displayName?: string;
   scannedAt: string | Date;
+  /** Text clock-in or clock-out. A blank punch still uses first and last scan. */
+  direction?: 'in' | 'out' | '';
 };
 
 export type RfidEmployeeIdentity = {
@@ -400,6 +402,45 @@ function breakForShift(
   return String(profile.breakMinutes ?? RFID_DEFAULT_BREAK_MINUTES);
 }
 
+type DirectedScan = { at: Date; direction: 'in' | 'out' | '' };
+
+function dedupeDirectedScans(sorted: DirectedScan[], burstMs = RFID_SCAN_BURST_MS): DirectedScan[] {
+  if (sorted.length === 0) return [];
+  const deduped = [sorted[0]];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = deduped[deduped.length - 1];
+    const current = sorted[i];
+    const close = current.at.getTime() - prev.at.getTime() < burstMs;
+    if (!close || current.direction !== prev.direction) deduped.push(current);
+  }
+  return deduped;
+}
+
+function clockFromDirectedScans(entries: DirectedScan[]): { in: string; out: string; explicit: boolean } {
+  if (entries.length === 0) return { in: '0', out: '0', explicit: false };
+  const explicit = entries.some((entry) => entry.direction === 'in' || entry.direction === 'out');
+  if (!explicit) {
+    return { ...clockFromScanTimes(entries.map((entry) => entry.at)), explicit: false };
+  }
+  const earliest = (rows: DirectedScan[]) => rows.reduce((best, row) => (row.at < best.at ? row : best)).at;
+  const latest = (rows: DirectedScan[]) => rows.reduce((best, row) => (row.at > best.at ? row : best)).at;
+  const ins = entries.filter((entry) => entry.direction === 'in');
+  const outs = entries.filter((entry) => entry.direction === 'out');
+  const plain = entries.filter((entry) => entry.direction !== 'in' && entry.direction !== 'out');
+  let inDate = ins.length ? earliest(ins) : null;
+  let outDate = outs.length ? latest(outs) : null;
+  if (!inDate && plain.length) inDate = earliest(plain);
+  if (!outDate && plain.length) {
+    const last = latest(plain);
+    if (!inDate || last.getTime() !== inDate.getTime()) outDate = last;
+  }
+  return {
+    in: inDate ? minutesToTimeInput(inDate.getHours() * 60 + inDate.getMinutes()) : '0',
+    out: outDate ? minutesToTimeInput(outDate.getHours() * 60 + outDate.getMinutes()) : '0',
+    explicit: true,
+  };
+}
+
 /** Build clock rows from raw scans for one employee and pay period. */
 export function buildRfidDayClocks(
   scans: RfidScanRecord[],
@@ -411,7 +452,7 @@ export function buildRfidDayClocks(
   const days = periodDays(period);
   const dayDates = getPayPeriodDayDates(period);
   const dateKeys = dayDates.map((d) => localDateKey(d));
-  const scansByDateKey = new Map<string, Date[]>();
+  const scansByDateKey = new Map<string, DirectedScan[]>();
 
   for (const key of dateKeys) {
     scansByDateKey.set(key, []);
@@ -429,7 +470,8 @@ export function buildRfidDayClocks(
 
     const key = localDateKey(at);
     if (!scansByDateKey.has(key)) continue;
-    scansByDateKey.get(key)!.push(at);
+    const direction = scan.direction === 'in' || scan.direction === 'out' ? scan.direction : '';
+    scansByDateKey.get(key)!.push({ at, direction });
   }
 
   const result: Record<string, RfidDayClock> = {};
@@ -437,9 +479,9 @@ export function buildRfidDayClocks(
   days.forEach((day, index) => {
     const dayDate = dayDates[index];
     const key = dateKeys[index];
-    const raw = (scansByDateKey.get(key) || []).sort((a, b) => a.getTime() - b.getTime());
-    const deduped = dedupeScanTimes(raw);
-    const clock = clockFromScanTimes(deduped);
+    const raw = (scansByDateKey.get(key) || []).sort((a, b) => a.at.getTime() - b.at.getTime());
+    const deduped = dedupeDirectedScans(raw);
+    const clock = clockFromDirectedScans(deduped);
     let inToken = clock.in;
     let outToken = clock.out;
     let note = '';
@@ -448,7 +490,7 @@ export function buildRfidDayClocks(
     const expectedIn = shiftProfile.shiftIn || RFID_DEFAULT_SHIFT_IN;
     const expectedOut = shiftProfile.shiftOut || RFID_DEFAULT_SHIFT_OUT;
 
-    if (inToken !== '0' && outToken === '0') {
+    if (!clock.explicit && inToken !== '0' && outToken === '0') {
       if (isLateClockOutPunch(inToken, shiftProfile)) {
         // Lone late punch = clock-out. He forgot to clock in.
         outToken = inToken;

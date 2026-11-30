@@ -1762,7 +1762,9 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
             )}{' '}
             Hours auto-fill live from RFID/PIN scans. Click <strong>Edit</strong> on the current week (or the week
             being paid, through payday) to adjust times or hours — those edits stay even if RFID has a later
-            punch. You can also set each employee&apos;s expected shift, or add miles and receipts. A lone late
+            punch. You can also set each employee&apos;s expected shift, or add miles and receipts. A text of{' '}
+            <strong>in 634</strong> or <strong>out 234</strong> clocks that person in or out at that time, and{' '}
+            <strong>Miles: 102</strong> saves the miles for that day. A lone late
             punch — at or after the expected clock-out — is treated as clock-out and auto-fills clock-in from the
             expected shift start. Missing morning-style clock-outs after 11:59 PM use the employee&apos;s shift
             end with an &quot;Auto log out&quot; note. Weeks lock the day after payday; unlock a previous week

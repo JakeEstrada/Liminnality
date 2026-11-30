@@ -30,6 +30,22 @@ describe('manual payroll edits', () => {
     expect(friday?.out).toBe('1145');
   });
 
+  it('keeps a text clock-out on the out column', () => {
+    const period = getPayPeriodForDate(new Date('2026-10-20T12:00:00'));
+    const { rows } = buildTimesheetRowsFromScans(
+      period,
+      [{ uid: 'u1', scannedAt: '2026-10-16T14:34:00', direction: 'out' }],
+      ryan,
+      defaultShiftProfile(),
+      {},
+      [],
+    );
+
+    const friday = rows.find((row) => row.day === 'Friday');
+    expect(friday?.in).toBe('0');
+    expect(friday?.out).toBe('1434');
+  });
+
   it('keeps a manual zero day instead of filling RFID back in', () => {
     const period = getPayPeriodForDate(new Date('2026-10-20T12:00:00'));
     const { rows } = buildTimesheetRowsFromScans(

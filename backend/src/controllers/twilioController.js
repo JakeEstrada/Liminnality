@@ -847,8 +847,8 @@ async function pullInboundFromTwilio({ preferredTenantId, limit = 100, io } = {}
         tenantId: result.doc?.tenantId,
         scannedAt,
       });
-      if (!punch?.scan || !punch?.confirmation) continue;
-      console.log('[SMS punch] recorded', punch.scan.displayName, row.body || '(blank)');
+      if (!punch?.confirmation) continue;
+      console.log('[SMS punch] recorded', punch.scan?.displayName || row.from, row.body || '(blank)');
       try {
         const sent = await sendSmsViaTwilio({ to: row.from, message: punch.confirmation });
         await logOutboundSms({

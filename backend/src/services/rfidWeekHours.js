@@ -110,6 +110,13 @@ function shopStartOfDay(date = new Date()) {
   return shopMidnightUtc(formatYmd(date));
 }
 
+function shopDateTime(date, hour, minute) {
+  const midnight = shopStartOfDay(date);
+  const safeHour = Math.max(0, Math.min(23, Number(hour) || 0));
+  const safeMinute = Math.max(0, Math.min(59, Number(minute) || 0));
+  return new Date(midnight.getTime() + (safeHour * 60 + safeMinute) * 60000);
+}
+
 function normalizeEmployeeKey(name) {
   return String(name || '')
     .trim()
@@ -235,15 +242,47 @@ function breakForShift(inToken, outToken, profile) {
   return String(profile.breakMinutes ?? RFID_DEFAULT_BREAK_MINUTES);
 }
 
-function dedupeScanTimes(sortedTimes, burstMs = RFID_SCAN_BURST_MS) {
-  if (sortedTimes.length === 0) return [];
-  const deduped = [sortedTimes[0]];
-  for (let i = 1; i < sortedTimes.length; i += 1) {
+function dedupeScanEntries(sorted, burstMs = RFID_SCAN_BURST_MS) {
+  if (sorted.length === 0) return [];
+  const deduped = [sorted[0]];
+  for (let i = 1; i < sorted.length; i += 1) {
     const prev = deduped[deduped.length - 1];
-    const current = sortedTimes[i];
-    if (current.getTime() - prev.getTime() >= burstMs) deduped.push(current);
+    const current = sorted[i];
+    const close = current.at.getTime() - prev.at.getTime() < burstMs;
+    const sameDirection = (current.direction || '') === (prev.direction || '');
+    if (!close || !sameDirection) deduped.push(current);
   }
   return deduped;
+}
+
+function tokenFromShopDate(date) {
+  const clock = getShopClock(date);
+  return minutesToTimeInput(clock.hour * 60 + clock.minute);
+}
+
+function clockFromScanEntries(entries) {
+  if (entries.length === 0) return { in: '0', out: '0', explicit: false };
+  const explicit = entries.some((entry) => entry.direction === 'in' || entry.direction === 'out');
+  if (!explicit) {
+    return { ...clockFromScanTimes(entries.map((entry) => entry.at)), explicit: false };
+  }
+  const earliest = (rows) => rows.reduce((best, row) => (row.at < best.at ? row : best)).at;
+  const latest = (rows) => rows.reduce((best, row) => (row.at > best.at ? row : best)).at;
+  const ins = entries.filter((entry) => entry.direction === 'in');
+  const outs = entries.filter((entry) => entry.direction === 'out');
+  const plain = entries.filter((entry) => entry.direction !== 'in' && entry.direction !== 'out');
+  let inDate = ins.length ? earliest(ins) : null;
+  let outDate = outs.length ? latest(outs) : null;
+  if (!inDate && plain.length) inDate = earliest(plain);
+  if (!outDate && plain.length) {
+    const last = latest(plain);
+    if (!inDate || last.getTime() !== inDate.getTime()) outDate = last;
+  }
+  return {
+    in: inDate ? tokenFromShopDate(inDate) : '0',
+    out: outDate ? tokenFromShopDate(outDate) : '0',
+    explicit: true,
+  };
 }
 
 function clockFromScanTimes(times) {
@@ -306,7 +345,10 @@ function buildRfidDayClocks(scans, employee, period, shiftProfile, now = new Dat
     if (ms < periodStart || ms >= periodEnd) continue;
     const key = formatYmd(at);
     if (!scansByDateKey.has(key)) continue;
-    scansByDateKey.get(key).push(at);
+    scansByDateKey.get(key).push({
+      at,
+      direction: scan.direction === 'in' || scan.direction === 'out' ? scan.direction : '',
+    });
   }
 
   const result = {};
@@ -314,16 +356,16 @@ function buildRfidDayClocks(scans, employee, period, shiftProfile, now = new Dat
   days.forEach((day, index) => {
     const dayDate = dayDates[index];
     const key = dateKeys[index];
-    const raw = (scansByDateKey.get(key) || []).sort((a, b) => a.getTime() - b.getTime());
-    const deduped = dedupeScanTimes(raw);
-    const clock = clockFromScanTimes(deduped);
+    const raw = (scansByDateKey.get(key) || []).sort((a, b) => a.at.getTime() - b.at.getTime());
+    const deduped = dedupeScanEntries(raw);
+    const clock = clockFromScanEntries(deduped);
     let inToken = clock.in;
     let outToken = clock.out;
     let note = '';
     const expectedIn = shiftProfile.shiftIn || RFID_DEFAULT_SHIFT_IN;
     const expectedOut = shiftProfile.shiftOut || RFID_DEFAULT_SHIFT_OUT;
 
-    if (inToken !== '0' && outToken === '0') {
+    if (!clock.explicit && inToken !== '0' && outToken === '0') {
       if (isLateClockOutPunch(inToken, shiftProfile)) {
         outToken = inToken;
         inToken = expectedIn;
@@ -488,5 +530,8 @@ async function computeWeekTotalHours(displayName, options = {}) {
 module.exports = {
   computeWeekTotalHours,
   getPayPeriodForDate,
+  getTodayPayPeriodDay,
   sanitizeManualByDay,
+  shopDateTime,
+  shopStartOfDay,
 };

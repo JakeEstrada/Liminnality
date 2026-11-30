@@ -41,6 +41,11 @@ const rfidScanSchema = new mongoose.Schema(
       ref: 'RfidTag',
       default: null,
     },
+    direction: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     scannedAt: {
       type: Date,
       required: true,

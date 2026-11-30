@@ -56,6 +56,16 @@ test('streets change, coordinates and prices stay, and the job text keeps sizes'
   assert.match(next.customerEmail, /@example\.com$/);
 });
 
+test('an email in a note becomes a fake address and the size stays', () => {
+  const { assignEmailMap, replaceRealEmails } = require('../src/utils/demoAnonymize');
+  const map = assignEmailMap(['jake@shop.com', 'demo.already@example.com']);
+  const next = replaceRealEmails('Email jake@shop.com about the 4.25 posts. Keep demo.already@example.com.', map);
+  assert.match(next, /demo\.[a-z0-9]+@example\.com about the 4\.25 posts/);
+  assert.match(next, /demo\.already@example\.com/);
+  assert.doesNotMatch(next, /jake@shop\.com/);
+  assert.equal(replaceRealEmails('scww+copy', map), 'scww+copy');
+});
+
 test('a street written as the job title changes, and the login survives the username', () => {
   const doc = {
     title: '3832 Holden Cir railing 6084',

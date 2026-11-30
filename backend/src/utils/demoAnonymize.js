@@ -326,6 +326,34 @@ function buildDemoContext({ names = [], phones = [], streets = [], emails = [], 
   };
 }
 
+const EMAIL_RE = /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![A-Z])/gi;
+
+function emailPattern() {
+  return new RegExp(EMAIL_RE.source, 'gi');
+}
+
+function findEmailAddresses(text) {
+  return [...String(text || '').matchAll(emailPattern())].map((match) => match[0]);
+}
+
+function assignEmailMap(emails) {
+  const map = new Map();
+  const used = new Set();
+  for (const email of [...new Set(emails.map((value) => String(value || '').trim().toLowerCase()).filter((value) => value.includes('@')))].sort()) {
+    if (email.endsWith('@example.com')) continue;
+    let next = `demo.${hashString(email).toString(36)}@example.com`;
+    while (used.has(next)) next = `demo.${hashString(next).toString(36)}@example.com`;
+    used.add(next);
+    map.set(email, next);
+  }
+  return map;
+}
+
+function replaceRealEmails(text, emailMap) {
+  if (!text || !emailMap || emailMap.size === 0) return text;
+  return String(text).replace(emailPattern(), (match) => emailMap.get(match.toLowerCase()) || match);
+}
+
 function replaceEmails(text, emailPairs) {
   if (!emailPairs.length) return text;
   let next = String(text);
@@ -444,6 +472,7 @@ function collectFromValue(value, bucket, key = '', collection = '') {
       if (lead.length >= 4) bucket.streets.push(lead);
     }
     if (/email/i.test(key) && value.includes('@')) bucket.emails.push(value);
+    for (const email of findEmailAddresses(value)) bucket.emails.push(email);
     return;
   }
   if (typeof value === 'number' || typeof value === 'boolean' || value instanceof Date || isObjectId(value)) return;
@@ -469,9 +498,12 @@ module.exports = {
   collectFromValue,
   demoStreet,
   employeeKey,
+  findEmailAddresses,
   findPhoneMatches,
   formatLike,
   maskTenDigits,
+  replaceRealEmails,
+  assignEmailMap,
   scrubText,
   tenDigits,
 };

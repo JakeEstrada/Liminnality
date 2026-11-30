@@ -16,7 +16,8 @@ const {
   publishRfidEmployeeProfileUpdated,
 } = require('../services/eventBus');
 const { getTenantContext, runWithTenantContext } = require('../middleware/tenantContext');
-const { computeWeekTotalHours, sanitizeManualByDay } = require('../services/rfidWeekHours');
+const { computeWeekTotalHours, getPayPeriodForDate, getTodayPayPeriodDay, sanitizeManualByDay, shopDateTime, shopStartOfDay } = require('../services/rfidWeekHours');
+const { parseSmsShopText, choosePunchInstant } = require('../utils/smsShopText');
 const { shouldStoreHourlyRate } = require('../utils/hourlyRate');
 const { preferredShopTenantId, pickPreferredTenantId } = require('../utils/shopTenant');
 
@@ -455,7 +456,7 @@ async function findActivePhoneByFrom(from) {
   return matches.find((entry) => String(entry.tenantId || '') === picked) || matches[0];
 }
 
-async function recordSmsPunch({ phoneEntry, body, scannedAt, io }) {
+async function recordSmsPunch({ phoneEntry, body, scannedAt, io, direction = '' }) {
   const digits = String(phoneEntry.phoneDigits || last10Digits(phoneEntry.phone) || '').trim();
   const displayName = String(phoneEntry.displayName || '').trim() || `Unknown number (${digits || 'sms'})`;
   const note = String(body || '').trim().slice(0, 80);
@@ -472,6 +473,7 @@ async function recordSmsPunch({ phoneEntry, body, scannedAt, io }) {
     scannedAt: when,
     source: 'sms',
     deviceLabel: note || 'sms',
+    direction: direction === 'in' || direction === 'out' ? direction : '',
   });
 
   const scanDoc = scan.toObject ? scan.toObject() : scan;
@@ -491,20 +493,90 @@ async function recordSmsPunch({ phoneEntry, body, scannedAt, io }) {
   return { scan: scanDoc, weekHours };
 }
 
-function isSmsClockPunchBody(raw) {
-  const text = String(raw ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '');
-  if (/^\s*$/.test(text)) return true;
-  const token = text.trim().toLowerCase().replace(/[!?.,]+$/g, '');
-  return token === '' || token === '.' || token === 'in' || token === 'out';
+function resolveTextPunchTime(base, hour, minute) {
+  const today = shopDateTime(base, hour, minute);
+  const yesterdayAnchor = new Date(shopStartOfDay(base).getTime() - 12 * 60 * 60 * 1000);
+  const yesterday = shopDateTime(yesterdayAnchor, hour, minute);
+  return choosePunchInstant(today, yesterday, base);
 }
 
-function punchKindFromBody(raw) {
-  const token = String(raw ?? '').trim().toLowerCase();
-  if (token === 'in') return 'in';
-  if (token === 'out') return 'out';
-  return 'punch';
+async function recordSmsMiles({ phoneEntry, miles, when, io }) {
+  const displayName = String(phoneEntry.displayName || '').trim();
+  const employeeKey = normalizeEmployeeKey(displayName);
+  const period = getPayPeriodForDate(when, employeeKey);
+  const dayName = getTodayPayPeriodDay(period, when);
+  if (!employeeKey || !dayName) {
+    return { confirmation: "Couldn't save miles for today." };
+  }
+  const existing = await RfidTimesheetWeek.findOne({ employeeKey, periodId: period.id }).lean();
+  const byDay = new Map((existing?.travelMiles || []).map((row) => [row.day, String(row.miles || '')]));
+  byDay.set(dayName, miles);
+  const travelMiles = period.days.map((day) => ({ day, miles: byDay.get(day) || '' }));
+  const { tenantId } = getTenantContext();
+  const timesheet = await RfidTimesheetWeek.findOneAndUpdate(
+    { employeeKey, periodId: period.id },
+    {
+      $set: { travelMiles },
+      $setOnInsert: {
+        employeeKey,
+        periodId: period.id,
+        tenantId: tenantId || phoneEntry.tenantId,
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+  );
+  const timesheetDoc = timesheet.toObject ? timesheet.toObject() : timesheet;
+  publishRfidTimesheetUpdated(io, timesheetDoc, {});
+  return { confirmation: `Received. ${miles} miles saved for ${dayName}.` };
 }
 
+async function tryRecordSmsPunch({ from, body, io, tenantId, scannedAt } = {}) {
+  const parsed = parseSmsShopText(body);
+  if (!parsed) return null;
+  const phoneEntry = await findActivePhoneByFrom(from);
+  if (!phoneEntry) {
+    console.log('[SMS punch] no registered number for', last10Digits(from) || from);
+    return null;
+  }
+  const tid = String(phoneEntry.tenantId || tenantId || '');
+  if (!tid) {
+    console.log('[SMS punch] registered number missing tenant', phoneEntry.displayName);
+    return null;
+  }
+  const base = scannedAt ? new Date(scannedAt) : new Date();
+  const at = Number.isNaN(base.getTime()) ? new Date() : base;
+  if (parsed.type === 'reject') {
+    return { scan: null, confirmation: parsed.reply };
+  }
+  return runWithTenantContext({ tenantId: tid }, async () => {
+    if (parsed.type === 'miles') {
+      return recordSmsMiles({ phoneEntry, miles: parsed.miles, when: at, io });
+    }
+    let when = at;
+    if (parsed.hour != null && parsed.minute != null) {
+      when = resolveTextPunchTime(at, parsed.hour, parsed.minute);
+      if (!when) {
+        return { scan: null, confirmation: "That time hasn't happened yet." };
+      }
+    }
+    if (await hasRecentSmsPunch(phoneEntry, when)) {
+      return { scan: null, confirmation: '' };
+    }
+    const direction = parsed.kind === 'in' || parsed.kind === 'out' ? parsed.kind : '';
+    const result = await recordSmsPunch({
+      phoneEntry,
+      body,
+      scannedAt: when,
+      io,
+      direction,
+    });
+    console.log('[SMS punch] saved', result?.scan?.displayName, direction || 'punch');
+    return {
+      ...result,
+      confirmation: smsPunchConfirmation(direction || parsed.kind, result?.scan?.scannedAt || when),
+    };
+  });
+}
 function formatShopPunchTime(date) {
   return new Intl.DateTimeFormat('en-US', {
     timeZone: process.env.RFID_SHOP_TIMEZONE || 'America/Los_Angeles',
@@ -534,37 +606,6 @@ async function hasRecentSmsPunch(phoneEntry, when) {
     },
   }).setOptions({ bypassTenant: true });
   return Boolean(existing);
-}
-
-async function tryRecordSmsPunch({ from, body, io, tenantId, scannedAt } = {}) {
-  if (!isSmsClockPunchBody(body)) return null;
-  const phoneEntry = await findActivePhoneByFrom(from);
-  if (!phoneEntry) {
-    console.log('[SMS punch] no registered number for', last10Digits(from) || from);
-    return null;
-  }
-  const tid = String(phoneEntry.tenantId || tenantId || '');
-  if (!tid) {
-    console.log('[SMS punch] registered number missing tenant', phoneEntry.displayName);
-    return null;
-  }
-  const when = scannedAt ? new Date(scannedAt) : new Date();
-  return runWithTenantContext({ tenantId: tid }, async () => {
-    if (await hasRecentSmsPunch(phoneEntry, when)) {
-      return { scan: null, confirmation: '' };
-    }
-    const result = await recordSmsPunch({
-      phoneEntry,
-      body,
-      scannedAt: Number.isNaN(when.getTime()) ? new Date() : when,
-      io,
-    });
-    console.log('[SMS punch] saved', result?.scan?.displayName, punchKindFromBody(body));
-    return {
-      ...result,
-      confirmation: smsPunchConfirmation(punchKindFromBody(body), result?.scan?.scannedAt || when),
-    };
-  });
 }
 
 async function deletePin(req, res) {
