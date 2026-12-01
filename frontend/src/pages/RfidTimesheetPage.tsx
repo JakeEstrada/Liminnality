@@ -47,7 +47,6 @@ import {
 } from '@mui/icons-material';
 import { isAxiosError } from 'axios';
 import toast from 'react-hot-toast';
-import { Link as RouterLink } from 'react-router-dom';
 import api from '../utils/axios';
 import BrandLogo from '../components/common/BrandLogo';
 import { useAuth } from '../context/AuthContext';
@@ -1742,35 +1741,12 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
       </Box>
 
       <Box sx={{ maxWidth: 1200, mx: 'auto', '@media print': { display: 'none' } }}>
-      <Box sx={{ mb: 3, display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2 }}>
-        <Box sx={{ minWidth: 0, flex: '1 1 280px' }}>
-          {hidePageTitle ? null : (
-            <Typography variant="h4" sx={{ fontWeight: 700, color: theme.palette.primary.main, mb: 0.5 }}>
-              Payroll
-            </Typography>
-          )}
-          <Typography variant="body2" color="text.secondary">
-            {danielWeek ? (
-              <>
-                Daniel&apos;s pay week is <strong>Monday through Sunday</strong> (hours tracked Mon–Fri).
-                Paychecks go out the following Monday.
-              </>
-            ) : (
-              <>
-                Pay periods run <strong>Friday through Thursday</strong>; paychecks go out on the following Friday.
-              </>
-            )}{' '}
-            Hours auto-fill live from RFID/PIN scans. Click <strong>Edit</strong> on the current week (or the week
-            being paid, through payday) to adjust times or hours — those edits stay even if RFID has a later
-            punch. You can also set each employee&apos;s expected shift, or add miles and receipts. A text of{' '}
-            <strong>in 634</strong> or <strong>out 234</strong> clocks that person in or out at that time, and{' '}
-            <strong>Miles: 102</strong> saves the miles for that day. A lone late
-            punch — at or after the expected clock-out — is treated as clock-out and auto-fills clock-in from the
-            expected shift start. Missing morning-style clock-outs after 11:59 PM use the employee&apos;s shift
-            end with an &quot;Auto log out&quot; note. Weeks lock the day after payday; unlock a previous week
-            with the PIN to edit it.
+      <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
+        {hidePageTitle ? <Box /> : (
+          <Typography variant="h4" sx={{ fontWeight: 700, color: theme.palette.primary.main }}>
+            Payroll
           </Typography>
-        </Box>
+        )}
         <Button
           size="small"
           variant="contained"
@@ -1802,10 +1778,10 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
               display: 'flex',
               flexWrap: 'wrap',
               gap: 2,
-              alignItems: { xs: 'stretch', md: 'flex-end' },
+              alignItems: 'flex-start',
             }}
           >
-            <Box sx={{ flex: '1 1 260px', minWidth: 220 }}>
+            <Box sx={{ flex: '1 1 220px', minWidth: 200 }}>
             <Autocomplete
               sx={{ width: '100%' }}
               options={employees}
@@ -1834,9 +1810,6 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
                 />
               )}
             />
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-                <RouterLink to="/rfid">Add or remove employees</RouterLink>
-              </Typography>
             </Box>
 
             <TextField
@@ -1859,22 +1832,12 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
                 flushEmployeeRateSave(selectedEmployee, ratePerHourRef.current);
               }}
               disabled={!canOpenEditor}
-              helperText={
-                !canOpenEditor
-                  ? 'Shown for this employee'
-                  : rateSaveState === 'saving'
-                    ? 'Saving…'
-                    : rateSaveState === 'error'
-                      ? 'Not saved — try again'
-                      : rateSaveState === 'saved'
-                        ? 'Saved on this employee'
-                        : 'Saves on this employee'
-              }
+              error={rateSaveState === 'error'}
               inputProps={{ inputMode: 'decimal' }}
-              sx={{ flex: '0 1 200px', minWidth: 160 }}
+              sx={{ flex: '0 1 180px', minWidth: 160 }}
             />
 
-            <FormControl sx={{ flex: '1 1 240px', minWidth: 200 }}>
+            <FormControl sx={{ flex: '1 1 260px', minWidth: 220 }}>
               <InputLabel>Pay period</InputLabel>
               <Select
                 label="Pay period"
@@ -1893,7 +1856,7 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
               </Select>
             </FormControl>
 
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, height: 56 }}>
               <IconButton
                 aria-label="Previous pay period"
                 onClick={() => setPayPeriod((p) => shiftPayPeriod(p, -1))}
