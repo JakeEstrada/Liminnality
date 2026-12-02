@@ -209,9 +209,52 @@ function pinMatches(pin: MapPin, filters: MapFilters) {
 const OC_CENTER: L.LatLngExpression = [33.67, -117.78];
 const OC_BOUNDS = L.latLngBounds([33.28, -118.26], [34.04, -117.32]);
 
-function fitPins(map: L.Map, pins: MapPin[]) {
+type VanFix = {
+  deviceId: string;
+  label: string;
+  latitude: number;
+  longitude: number;
+  speedKmh: number | null;
+  altitudeM: number | null;
+  satellites: number | null;
+  timestamp: string;
+};
+
+const VAN_ONLINE_SECONDS = 60;
+
+function vanAgeSeconds(timestamp: string, nowMs = Date.now()) {
+  const recorded = Date.parse(timestamp);
+  if (!Number.isFinite(recorded)) return null;
+  return Math.max(0, Math.round((nowMs - recorded) / 1000));
+}
+
+function vanIsOnline(timestamp: string, nowMs: number) {
+  const age = vanAgeSeconds(timestamp, nowMs);
+  return age != null && age <= VAN_ONLINE_SECONDS;
+}
+
+function vanIcon() {
+  return L.divIcon({
+    className: 'paarth-van-pin',
+    html: '<img src="/van-icon.svg?v=2" width="36" height="20" alt="" style="display:block;" />',
+    iconSize: [36, 20],
+    iconAnchor: [18, 10],
+    tooltipAnchor: [0, -12],
+  });
+}
+
+function vanLabel(van: VanFix) {
+  const speed = van.speedKmh == null ? '--' : `${van.speedKmh} km/h`;
+  const age = vanAgeSeconds(van.timestamp);
+  const ageText = age == null ? '' : age < 60 ? `${age}s ago` : `${Math.round(age / 60)} min ago`;
+  const sats = van.satellites == null ? '' : `${van.satellites} sats`;
+  return [van.label || 'Sprinter', speed, sats, ageText].filter(Boolean).join(' · ');
+}
+
+function fitPins(map: L.Map, pins: MapPin[], vans: VanFix[] = []) {
   const bounds = L.latLngBounds([]);
   pins.forEach((pin) => bounds.extend([pin.lat, pin.lng]));
+  vans.forEach((van) => bounds.extend([van.latitude, van.longitude]));
   if (!bounds.isValid()) {
     map.setView(OC_CENTER, 10);
     return;
@@ -267,6 +310,13 @@ export default function OrangeCountyJobMap({
   const [fullScreen, setFullScreen] = useState(false);
   const [mapReady, setMapReady] = useState(false);
   const [openJobId, setOpenJobId] = useState<string | null>(null);
+  const [vans, setVans] = useState<VanFix[]>([]);
+  const [clock, setClock] = useState(() => Date.now());
+  const vansRef = useRef<VanFix[]>([]);
+  const vanLayerRef = useRef<L.LayerGroup | null>(null);
+  const vanMarkersRef = useRef<Map<string, L.Marker>>(new Map());
+  const didFitVan = useRef(false);
+  vansRef.current = vans;
   const [pins, setPins] = useState<Record<MapViewId, MapPin[]>>({
     all: [],
     pipeline: [],
@@ -302,6 +352,34 @@ export default function OrangeCountyJobMap({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      void api
+        .get('/telemetry')
+        .then((response) => {
+          if (cancelled) return;
+          const rows = Array.isArray(response.data?.vehicles) ? response.data.vehicles : [];
+          setVans(
+            rows.filter(
+              (row: VanFix) => Number.isFinite(row.latitude) && Number.isFinite(row.longitude),
+            ),
+          );
+        })
+        .catch(() => {
+          /* keep the last van if a refresh fails */
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 5000);
+    const clockTimer = window.setInterval(() => setClock(Date.now()), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.clearInterval(clockTimer);
+    };
+  }, []);
+
+  useEffect(() => {
     const host = hostRef.current;
     if (!host || mapRef.current) return;
 
@@ -323,6 +401,8 @@ export default function OrangeCountyJobMap({
     return () => {
       map.remove();
       mapRef.current = null;
+      vanLayerRef.current = null;
+      vanMarkersRef.current.clear();
       setMapReady(false);
     };
   }, []);
@@ -414,12 +494,58 @@ export default function OrangeCountyJobMap({
     });
     window.setTimeout(() => {
       ctx.map.invalidateSize();
-      fitPins(ctx.map, visiblePins);
+      fitPins(
+        ctx.map,
+        visiblePins,
+        vansRef.current.filter((van) => vanIsOnline(van.timestamp, Date.now())),
+      );
       markerByIdRef.current.forEach(({ marker, pin }) => {
         marker.setIcon(pinIcon(pin, false));
       });
     }, 40);
   }, [visiblePins, mapReady]);
+
+  useEffect(() => {
+    const ctx = mapRef.current;
+    if (!ctx || !mapReady) return;
+    if (!vanLayerRef.current) vanLayerRef.current = L.layerGroup().addTo(ctx.map);
+    const seen = new Set<string>();
+    vans.forEach((van) => {
+      if (!vanIsOnline(van.timestamp, clock)) return;
+      seen.add(van.deviceId);
+      let marker = vanMarkersRef.current.get(van.deviceId);
+      if (!marker) {
+        marker = L.marker([van.latitude, van.longitude], {
+          icon: vanIcon(),
+          keyboard: true,
+          zIndexOffset: 1000,
+        });
+        marker.addTo(vanLayerRef.current as L.LayerGroup);
+        vanMarkersRef.current.set(van.deviceId, marker);
+      } else {
+        marker.setLatLng([van.latitude, van.longitude]);
+        marker.setIcon(vanIcon());
+      }
+      marker.unbindTooltip();
+      marker.bindTooltip(escapeHtml(vanLabel(van)), {
+        direction: 'top',
+        offset: [0, -12],
+        opacity: 1,
+        sticky: true,
+        className: 'paarth-job-tooltip',
+      });
+    });
+    vanMarkersRef.current.forEach((marker, id) => {
+      if (seen.has(id)) return;
+      marker.remove();
+      vanMarkersRef.current.delete(id);
+    });
+    const online = vans.filter((van) => vanIsOnline(van.timestamp, clock));
+    if (!didFitVan.current && online.length) {
+      didFitVan.current = true;
+      fitPins(ctx.map, visiblePins, online);
+    }
+  }, [vans, mapReady, visiblePins, clock]);
 
   useEffect(() => {
     const ctx = mapRef.current;
