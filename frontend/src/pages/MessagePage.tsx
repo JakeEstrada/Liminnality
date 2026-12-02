@@ -690,6 +690,7 @@ function MessagePage() {
           <Tab value="canned" label="Canned messages" />
         </Tabs>
       </Box>
+      {isFlagTab || isCannedTab || isInboxTab || isScheduledTab ? (
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, minHeight: 40 }}>
         {isFlagTab
           ? 'Save texts that appear when a job is dragged onto a pipeline column. Send still requires your approval, then an Are you sure confirm.'
@@ -697,10 +698,9 @@ function MessagePage() {
             ? 'Save texts you can send from a job card. Placeholders fill from the customer, emails, phone, address, and job already on that card.'
             : isInboxTab
               ? 'Team Outlook worksheets and mail. Create a pipeline job from a worksheet, or dismiss it when it is handled.'
-              : isScheduledTab
-                ? 'Texts waiting to go out. Send and replies live in the Conversations tab.'
-                : 'Conversations look like a phone thread. Replies sit on the left, your texts on the right.'}
+              : 'Texts waiting to go out. Send and replies live in the Conversations tab.'}
       </Typography>
+      ) : null}
 
       {isFlagTab ? (
         <FlagMessagesPanel />
