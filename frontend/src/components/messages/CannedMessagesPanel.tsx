@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import {
   Box,
   Button,
@@ -121,10 +122,7 @@ export default function CannedMessagesPanel() {
   return (
     <Box>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 2, mb: 2, flexWrap: 'wrap' }}>
-        <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 620 }}>
-          These texts appear on the job card message icon. Placeholders fill from the customer, emails,
-          phone, address, and job already on that card. {PLACEHOLDER_HELP}
-        </Typography>
+        <InfoTip title={`These texts appear on the job card message icon. Placeholders fill from the customer, emails, phone, address, and job already on that card. ${PLACEHOLDER_HELP}`} />
         {canEdit ? (
           <Button startIcon={<AddIcon />} variant="contained" onClick={openNew} sx={{ textTransform: 'none' }}>
             Add canned message
@@ -196,7 +194,10 @@ export default function CannedMessagesPanel() {
       </TableContainer>
 
       <Dialog open={dialogOpen} onClose={() => setDialogOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>{editingIndex == null ? 'Add canned message' : 'Edit canned message'}</DialogTitle>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          {editingIndex == null ? 'Add canned message' : 'Edit canned message'}
+          <InfoTip title={PLACEHOLDER_HELP} />
+        </DialogTitle>
         <DialogContent>
           <TextField
             label="Name"
@@ -215,7 +216,6 @@ export default function CannedMessagesPanel() {
             multiline
             minRows={5}
             inputProps={{ maxLength: 1500 }}
-            helperText={PLACEHOLDER_HELP}
           />
           <FormControlLabel
             sx={{ mt: 1 }}

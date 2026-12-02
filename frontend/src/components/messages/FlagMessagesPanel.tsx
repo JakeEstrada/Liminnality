@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import {
   Box,
   Button,
@@ -138,10 +139,7 @@ export default function FlagMessagesPanel() {
   return (
     <Box>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 2, mb: 2, flexWrap: 'wrap' }}>
-        <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 560 }}>
-          These texts appear when you drag a job onto that pipeline column. You still have to approve send,
-          then confirm. Use {'{{firstName}}'}, {'{{customer}}'}, {'{{sender}}'}, and {'{{company}}'} as blanks.
-        </Typography>
+        <InfoTip title="These texts appear when you drag a job onto that pipeline column. You still have to approve send, then confirm. Use {{firstName}}, {{customer}}, {{sender}}, and {{company}} as blanks." />
         {canEdit ? (
           <Button startIcon={<AddIcon />} variant="contained" onClick={openNew} sx={{ textTransform: 'none' }}>
             Add flag message
@@ -213,7 +211,10 @@ export default function FlagMessagesPanel() {
       </TableContainer>
 
       <Dialog open={dialogOpen} onClose={() => setDialogOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>{editingIndex == null ? 'Add flag message' : 'Edit flag message'}</DialogTitle>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          {editingIndex == null ? 'Add flag message' : 'Edit flag message'}
+          <InfoTip title="Blanks: {{firstName}} {{customer}} {{sender}} {{company}}. Paste your Yelp link in the text." />
+        </DialogTitle>
         <DialogContent>
           <FormControl fullWidth sx={{ mt: 1, mb: 2 }}>
             <InputLabel>Pipeline stage</InputLabel>
@@ -247,7 +248,6 @@ export default function FlagMessagesPanel() {
             multiline
             minRows={5}
             inputProps={{ maxLength: 1500 }}
-            helperText="Blanks: {{firstName}} {{customer}} {{sender}} {{company}}. Paste your Yelp link in the text."
           />
           <FormControlLabel
             sx={{ mt: 1 }}

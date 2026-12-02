@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import {
   Box,
   Button,
@@ -179,13 +180,11 @@ function TakeoffAutocompleteSettingsDialog({ open, onClose, lists, onListsSaved 
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth scroll="paper">
-      <DialogTitle>Take off autocomplete lists</DialogTitle>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+        Take off autocomplete lists
+        <InfoTip title="Saved on this browser for quick fill in ITEM, MATERIALS, and DESCRIPTION. Press Tab in those cells to complete from the list. Press Tab again to cycle when several entries share the same prefix. If nothing matches, Tab still moves to the next cell." />
+      </DialogTitle>
       <DialogContent dividers>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Saved on this browser for quick fill in ITEM, MATERIALS, and DESCRIPTION. Press{' '}
-          <strong>Tab</strong> in those cells to complete from the list (like a terminal); press Tab again to cycle when
-          several entries share the same prefix. If nothing matches, Tab still moves to the next cell.
-        </Typography>
         <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}>
           <Tab label="Items" />
           <Tab label="Materials" />

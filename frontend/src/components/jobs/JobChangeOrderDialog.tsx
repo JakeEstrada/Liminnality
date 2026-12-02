@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import { flushSync } from 'react-dom';
 import {
   Box,
@@ -364,16 +365,15 @@ export default function JobChangeOrderDialog({ open, onClose, job, onCreated }) 
       PaperProps={{ sx: { maxWidth: 920, width: '100%' } }}
     >
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-        Change order
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          Change order
+          <InfoTip title="Same layout as Finance Hub estimates. Edit the letter sheet, then create the change order to download a matching PDF." />
+        </Box>
         <IconButton size="small" onClick={handleClose} disabled={saving} aria-label="Close">
           <CloseIcon />
         </IconButton>
       </DialogTitle>
       <DialogContent dividers>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Same layout as Finance Hub estimates — edit the letter sheet, then create the change order to download a
-          matching PDF (title and numbering are for the change order).
-        </Typography>
 
         {loadingEstimate ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>

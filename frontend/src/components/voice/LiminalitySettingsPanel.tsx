@@ -12,6 +12,7 @@ import {
 import { RecordVoiceOver as RecordVoiceOverIcon } from '@mui/icons-material';
 import { useTheme } from '@mui/material/styles';
 import { useLiminalitySettings } from '../../context/LiminalitySettingsContext';
+import InfoTip from '../common/InfoTip';
 import { speakText, usesServerSpeechCapture } from '../../voice/browserSpeech';
 import { unlockNeuralAudio } from '../../voice/neuralSpeech';
 import { DEFAULT_NEURAL_VOICE_URI, ELEVEN_VOICES, neuralVoiceIdFromUri } from '../../voice/neuralVoices';
@@ -70,12 +71,8 @@ export default function LiminalitySettingsPanel() {
         <Typography variant="h6" sx={{ fontWeight: 600 }}>
           Liminality
         </Typography>
+        <InfoTip title="Voice on desktop. Say Liminality, then give a command during the listen window. Send Hammer to Jake texts that customer card to someone on the employee rolodex. Nothing is recorded while this is off." />
       </Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Voice on desktop. Call “Liminnality” — listen cue, then 15 seconds of commands. The same
-        cue plays when that window ends. “Send Hammer to Jake” texts that customer card to someone
-        on the employee rolodex. Nothing is recorded while this is off.
-      </Typography>
       <FormControlLabel
         control={
           <Switch

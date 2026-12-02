@@ -6,6 +6,7 @@
  */
 // @ts-nocheck — large page; tighten types incrementally
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import {
   Box,
   Paper,
@@ -255,15 +256,11 @@ function dashboardPanelSx(theme) {
 function DashboardPanelHeader({ title, actionLabel, onAction, subtitle, headerActions }) {
   return (
     <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', mb: 2, gap: 1 }}>
-      <Box sx={{ minWidth: 0 }}>
+      <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 0.5 }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 700, letterSpacing: '-0.01em' }}>
           {title}
         </Typography>
-        {subtitle ? (
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
-            {subtitle}
-          </Typography>
-        ) : null}
+        {subtitle ? <InfoTip title={subtitle} /> : null}
       </Box>
       <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, flexShrink: 0 }}>
         {headerActions}

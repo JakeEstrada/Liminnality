@@ -8,6 +8,7 @@ import { useTheme } from '@mui/material/styles';
 import { useNavigate } from 'react-router-dom';
 import api from '../../utils/axios';
 import { formatMoney } from '../../utils/paymentSchedule';
+import InfoTip from '../common/InfoTip';
 
 type Compare = {
   amount: number;
@@ -69,13 +70,13 @@ export default function SalesMetricsBanner({ hideSensitive }: { hideSensitive: b
         </Typography>
       </Box>
       <Box sx={{ flex: '1 1 220px' }}>
-        <Typography variant="overline" color="text.secondary">Collected {metrics.year}</Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          <Typography variant="overline" color="text.secondary">Collected {metrics.year}</Typography>
+          <InfoTip title="Compared with $800,000 a year before these updates" />
+        </Box>
         <Typography variant="h5" sx={{ fontWeight: 800 }}>{money(metrics.collected.amount)}</Typography>
         <Typography variant="body2" sx={{ color: collectedTone, fontWeight: 700 }}>
           {hideSensitive ? 'Locked' : changeLabel(metrics.collected.delta, metrics.collected.deltaPct)}
-        </Typography>
-        <Typography variant="caption" color="text.secondary">
-          Compared with $800,000 a year before these updates
         </Typography>
       </Box>
       <Button variant="outlined" onClick={() => navigate('/metrics')} sx={{ textTransform: 'none' }}>

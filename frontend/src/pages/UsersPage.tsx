@@ -5,6 +5,7 @@
  * Docs: ../../../docs/PAGES.md#userspagetsx
  */
 import { useState, useEffect } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import {
   Box,
   Typography,
@@ -553,12 +554,12 @@ function UsersPage() {
       )}
 
       {/* All active accounts = team employees with app login */}
-      <Typography variant="h6" sx={{ mb: 2, fontWeight: 600 }}>
-        Team — active accounts ({users.length})
-      </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Everyone here is an employee with a login (admins, sales, installers, shop view, etc.). Twilio texts can be sent to anyone listed with a mobile number.
-      </Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+        <Typography variant="h6" sx={{ fontWeight: 600 }}>
+          Team — active accounts ({users.length})
+        </Typography>
+        <InfoTip title="Everyone here is an employee with a login. Twilio texts can be sent to anyone listed with a mobile number." />
+      </Box>
       <TableContainer component={Paper} sx={{ mb: 4 }}>
         <Table>
           <TableHead>

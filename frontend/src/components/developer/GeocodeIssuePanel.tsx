@@ -1,4 +1,5 @@
 import { Box, Button, Paper, TextField, Typography } from '@mui/material';
+import InfoTip from '../common/InfoTip';
 import { useEffect, useMemo, useState } from 'react';
 import api from '../../utils/axios';
 
@@ -81,13 +82,12 @@ export default function GeocodeIssuePanel() {
 
   return (
     <Paper sx={{ p: 2.5, mb: 4, borderRadius: 2 }}>
-      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-        Jobs missing map points ({jobs.length})
-      </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>
-        These addresses did not convert to a map point. Fix the street and ZIP on the job, or paste
-        latitude and longitude here. New jobs geocode automatically when they have a street address.
-      </Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+        <Typography variant="h6" sx={{ fontWeight: 600 }}>
+          Jobs missing map points ({jobs.length})
+        </Typography>
+        <InfoTip title="These addresses did not convert to a map point. Fix the street and ZIP on the job, or paste latitude and longitude here. New jobs geocode automatically when they have a street address." />
+      </Box>
       <TextField
         size="small"
         fullWidth

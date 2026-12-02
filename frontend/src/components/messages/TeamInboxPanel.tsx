@@ -3,6 +3,7 @@
  * Shown on Messages → Team Inbox. APIs: /outlook/status, /outlook/messages, /outlook/sync
  */
 import { useCallback, useEffect, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import { useSearchParams } from 'react-router-dom';
 import {
   Alert,
@@ -226,18 +227,12 @@ export default function TeamInboxPanel({ embedded = false }: { embedded?: boolea
       <Box sx={{ mb: 2, display: 'flex', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
         <Box>
           {embedded ? (
-            <Typography variant="body2" color="text.secondary">
-              Outlook mail from your team. Worksheets stay flagged here until you create the pipeline job.
-            </Typography>
+            <InfoTip title="Outlook mail from your team. Worksheets stay flagged here until you create the pipeline job." />
           ) : (
-            <>
-              <Typography variant="h1" sx={{ mb: 1 }}>
-                Team Inbox
-              </Typography>
-              <Typography variant="body1" color="text.secondary">
-                Pulls Outlook mail from your team. Worksheets stay flagged here until you create the pipeline job.
-              </Typography>
-            </>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+              <Typography variant="h1">Team Inbox</Typography>
+              <InfoTip title="Pulls Outlook mail from your team. Worksheets stay flagged here until you create the pipeline job." />
+            </Box>
           )}
         </Box>
         <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', flexWrap: 'wrap' }}>
@@ -282,12 +277,12 @@ export default function TeamInboxPanel({ embedded = false }: { embedded?: boolea
 
       {isSuperAdmin() ? (
         <Paper sx={{ p: 3, mb: 3 }}>
-          <Typography variant="h6" sx={{ fontWeight: 600, mb: 1 }}>
-            Team senders
-          </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Only mail from these addresses is pulled. Subject containing “worksheet” is flagged in Outlook and listed as a job to create.
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              Team senders
+            </Typography>
+            <InfoTip title="Only mail from these addresses is pulled. A subject containing worksheet is flagged in Outlook and listed as a job to create." />
+          </Box>
           <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2 }}>
             {status.teamSenders.length ? (
               status.teamSenders.map((row) => (

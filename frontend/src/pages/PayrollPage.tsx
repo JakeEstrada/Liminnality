@@ -4,6 +4,7 @@
  * Docs: ../../../docs/PAGES.md#payrollpagetsx
  */
 import { useState, useEffect, useRef } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import { useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import axios from 'axios';
@@ -1171,12 +1172,11 @@ function ManualPayrollPage() {
         setSaveDialogOpen(false);
         setPresetName(DEFAULT_PRESET_NAME);
       }} maxWidth="sm" fullWidth>
-        <DialogTitle>Save hours as…</DialogTitle>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          Save hours as…
+          <InfoTip title="Optional label for this shift. Use Day Shift for the usual 6:00–14:30 schedule, or name another shift such as Late Shift." />
+        </DialogTitle>
         <DialogContent>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
-            Optional label for this shift. Use &ldquo;Day Shift&rdquo; for the usual 6:00–14:30 schedule, or name
-            another shift (e.g. &ldquo;Late Shift&rdquo;).
-          </Typography>
           <TextField
             autoFocus
             margin="dense"

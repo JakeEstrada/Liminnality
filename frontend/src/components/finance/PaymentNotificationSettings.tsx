@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import {
   Alert,
   Autocomplete,
@@ -151,20 +152,19 @@ export default function PaymentNotificationSettings({ canEdit, dialogTrigger = f
         <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, mb: 1.5 }}>
           <SmsIcon color="primary" sx={{ mt: 0.25 }} />
           <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-              Payment text alerts
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              Automatically text your group when a job payment is marked paid. Each payment shows a
-              &ldquo;Text sent&rdquo; flag after alerts go out.
-            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                Payment text alerts
+              </Typography>
+              <InfoTip title="Automatically text your group when a job payment is marked paid. Each payment shows a Text sent flag after alerts go out." />
+            </Box>
           </Box>
         </Box>
       ) : (
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Automatically text your group when a job payment is marked paid. Each payment shows a
-          &ldquo;Text sent&rdquo; flag after alerts go out.
-        </Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+          <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>Payment text alerts</Typography>
+          <InfoTip title="Automatically text your group when a job payment is marked paid. Each payment shows a Text sent flag after alerts go out." />
+        </Box>
       )}
 
       <FormControlLabel

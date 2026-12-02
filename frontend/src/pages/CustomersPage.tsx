@@ -6,6 +6,7 @@
  */
 // @ts-nocheck — large page; tighten types incrementally
 import { useState, useEffect, useMemo } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Box,
@@ -1291,7 +1292,13 @@ function CustomersPage({ viewMode = false, externalViewControls = false }) {
                     onChange={(e) => setEditCustomerForm({ ...editCustomerForm, gateCode: e.target.value })}
                     fullWidth
                     placeholder="e.g. #1234 or call 555 for entry"
-                    helperText="Included when you text customer info from here or from a job card."
+                    InputProps={{
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          <InfoTip title="Included when you text customer info from here or from a job card." />
+                        </InputAdornment>
+                      ),
+                    }}
                   />
 
                   {/* Notes */}

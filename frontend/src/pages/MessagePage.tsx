@@ -3,6 +3,7 @@
  * Route: /messages  Query: ?tab=inbox|flags|canned|scheduled
  */
 import { useCallback, useEffect, useState } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import { useSearchParams } from 'react-router-dom';
 import {
   Box,
@@ -666,7 +667,7 @@ function MessagePage() {
         </Box>
       </Box>
 
-      <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 1.5 }}>
+      <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 1.5, display: 'flex', alignItems: 'center' }}>
         <Tabs
           value={tab}
           onChange={(_, v) => setTab(v)}
@@ -689,18 +690,20 @@ function MessagePage() {
           <Tab value="flags" label="Flag messages" />
           <Tab value="canned" label="Canned messages" />
         </Tabs>
+        {isFlagTab || isCannedTab || isInboxTab || isScheduledTab ? (
+          <InfoTip
+            title={
+              isFlagTab
+                ? 'Save texts that appear when a job is dragged onto a pipeline column. Send still requires your approval, then an Are you sure confirm.'
+                : isCannedTab
+                  ? 'Save texts you can send from a job card. Placeholders fill from the customer, emails, phone, address, and job already on that card.'
+                  : isInboxTab
+                    ? 'Team Outlook worksheets and mail. Create a pipeline job from a worksheet, or dismiss it when it is handled.'
+                    : 'Texts waiting to go out. Send and replies live in the Conversations tab.'
+            }
+          />
+        ) : null}
       </Box>
-      {isFlagTab || isCannedTab || isInboxTab || isScheduledTab ? (
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2, minHeight: 40 }}>
-        {isFlagTab
-          ? 'Save texts that appear when a job is dragged onto a pipeline column. Send still requires your approval, then an Are you sure confirm.'
-          : isCannedTab
-            ? 'Save texts you can send from a job card. Placeholders fill from the customer, emails, phone, address, and job already on that card.'
-            : isInboxTab
-              ? 'Team Outlook worksheets and mail. Create a pipeline job from a worksheet, or dismiss it when it is handled.'
-              : 'Texts waiting to go out. Send and replies live in the Conversations tab.'}
-      </Typography>
-      ) : null}
 
       {isFlagTab ? (
         <FlagMessagesPanel />

@@ -4,6 +4,7 @@
  * APIs: GET /metrics, POST /metrics/ad-spend, DELETE /metrics/ad-spend/:id
  */
 import { useCallback, useEffect, useState } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import {
   Box,
   Button,
@@ -192,10 +193,10 @@ export default function MetricsPage() {
     <Box sx={{ p: { xs: 2, md: 3 }, maxWidth: 1200 }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap', mb: 2 }}>
         <Box>
-          <Typography variant="h1" sx={{ mb: 0.5 }}>Metrics</Typography>
-          <Typography variant="body2" color="text.secondary">
-            Booked sales are jobs that have left the estimate and moved into production. This shop stores those totals on the estimate field, so that amount is used when the contract field is empty. Open estimates are shown separately. The baseline is {formatMoney(800000)} a year, the run rate from before these updates, spread evenly through the year.
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+            <Typography variant="h1">Metrics</Typography>
+            <InfoTip title={`Booked sales are jobs that have left the estimate and moved into production. This shop stores those totals on the estimate field, so that amount is used when the contract field is empty. Open estimates are shown separately. The baseline is ${formatMoney(800000)} a year, the run rate from before these updates, spread evenly through the year.`} />
+          </Box>
         </Box>
         <TextField
           select
@@ -219,26 +220,23 @@ export default function MetricsPage() {
         <>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2, mb: 2 }}>
             <Paper sx={{ p: 2.5, borderTop: `4px solid ${bookedTone}` }}>
-              <Typography variant="overline" color="text.secondary">Booked this year</Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <Typography variant="overline" color="text.secondary">Booked this year</Typography>
+                <InfoTip title={`${metrics.booked.jobCount || 0} sold jobs. At this point in the year the baseline is ${formatMoney(metrics.booked.baselineToDate)}. Full-year pace is ${formatMoney(metrics.booked.pace)}. Open estimates are ${formatMoney(metrics.openEstimates?.amount || 0)} across ${metrics.openEstimates?.jobCount || 0} jobs and are not included above.`} />
+              </Box>
               <Typography variant="h3" sx={{ fontWeight: 700 }}>{formatMoney(metrics.booked.amount)}</Typography>
               <Typography sx={{ color: bookedTone, fontWeight: 700, mt: 0.5 }}>
                 {directionLabel(metrics.booked.delta, metrics.booked.deltaPct)}
               </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                {metrics.booked.jobCount || 0} sold jobs. At this point in the year the baseline is {formatMoney(metrics.booked.baselineToDate)}.
-                Full-year pace is {formatMoney(metrics.booked.pace)}, {directionLabel(metrics.booked.paceDelta, metrics.booked.pacePct).toLowerCase()} from {formatMoney(metrics.baselineAnnual)}.
-                Open estimates are {formatMoney(metrics.openEstimates?.amount || 0)} across {metrics.openEstimates?.jobCount || 0} jobs and are not included above.
-              </Typography>
             </Paper>
             <Paper sx={{ p: 2.5, borderTop: `4px solid ${collectedTone}` }}>
-              <Typography variant="overline" color="text.secondary">Collected this year</Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <Typography variant="overline" color="text.secondary">Collected this year</Typography>
+                <InfoTip title={`Payments marked paid, dated by the paid date. Same ${formatMoney(metrics.baselineAnnual)} baseline. Pace is ${formatMoney(metrics.collected.pace)}.`} />
+              </Box>
               <Typography variant="h3" sx={{ fontWeight: 700 }}>{formatMoney(metrics.collected.amount)}</Typography>
               <Typography sx={{ color: collectedTone, fontWeight: 700, mt: 0.5 }}>
                 {directionLabel(metrics.collected.delta, metrics.collected.deltaPct)}
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                Payments marked paid, dated by the paid date. Same {formatMoney(metrics.baselineAnnual)} baseline.
-                Pace is {formatMoney(metrics.collected.pace)}.
               </Typography>
             </Paper>
           </Box>
@@ -250,10 +248,10 @@ export default function MetricsPage() {
           </Paper>
 
           <Paper sx={{ p: 2.5, mb: 2 }}>
-            <Typography variant="h6">Advertising</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              Sales follow the source saved on the job. Spend is what you enter below. Google Ads clicks are site visits that arrived with an ad click id. Those clicks stay separate from jobs marked Website.
-            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+              <Typography variant="h6">Advertising</Typography>
+              <InfoTip title="Sales follow the source saved on the job. Spend is what you enter below. Google Ads clicks are site visits that arrived with an ad click id. Those clicks stay separate from jobs marked Website." />
+            </Box>
             <Table size="small">
               <TableHead>
                 <TableRow>

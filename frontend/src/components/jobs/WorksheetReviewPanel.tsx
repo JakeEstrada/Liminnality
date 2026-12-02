@@ -5,6 +5,7 @@ import {
   PictureAsPdf as PdfIcon,
   RotateRight as RotateRightIcon,
 } from '@mui/icons-material';
+import InfoTip from '../common/InfoTip';
 import type { WorksheetStatus } from '../../hooks/useWorksheetReading';
 import type { WorksheetReading } from '../../utils/worksheetRead';
 import SimilarJobsDialog from './SimilarJobsDialog';
@@ -145,12 +146,12 @@ export default function WorksheetReviewPanel({ file, status, previewUrl, reading
 
       {hasDetails ? (
         <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, px: 1.5, py: 1 }}>
-          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-            Also on the worksheet
-          </Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
-            Saved as a note on the job.
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.5 }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              Also on the worksheet
+            </Typography>
+            <InfoTip title="Saved as a note on the job." />
+          </Box>
           {review.gateCode ? (
             <ReviewRow label="Gate code">
               <Typography variant="body2">{review.gateCode}</Typography>

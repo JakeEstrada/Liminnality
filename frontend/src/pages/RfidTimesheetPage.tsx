@@ -4,6 +4,7 @@
  * Current week and payday week are editable. Older weeks unlock with the financial PIN.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import {
   Alert,
   Autocomplete,
@@ -2195,9 +2196,12 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
                     mb: 2,
                   }}
                 >
-                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                    Additional hours
-                  </Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                      Additional hours
+                    </Typography>
+                    <InfoTip title="Manual entries for extra time not captured by RFID, such as off-site work or adjustments." />
+                  </Box>
                   {canEdit && (
                     <Button
                       variant="outlined"
@@ -2210,10 +2214,6 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
                     </Button>
                   )}
                 </Box>
-                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                  Manual entries for extra time not captured by RFID (e.g. off-site work, adjustments).
-                </Typography>
-
                 {additionalHours.length === 0 ? (
                   <Typography variant="body2" color="text.secondary" sx={{ py: 2, textAlign: 'center' }}>
                     {canEdit

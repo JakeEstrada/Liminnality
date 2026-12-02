@@ -195,7 +195,7 @@ describe('AddJobModal worksheet draft', () => {
     const gateField = (await screen.findByLabelText(/Gate code/)).closest('.MuiFormControl-root');
     expect(screen.getByLabelText(/Gate code/)).toHaveValue('4455');
     expect(within(gateField).getByText('Verify')).toBeInTheDocument();
-    expect(screen.getByText('Saved as a note on the job.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Saved as a note on the job.' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Create Job' }));
     await waitFor(() => expect(postedTo('/customers')).toHaveLength(1));

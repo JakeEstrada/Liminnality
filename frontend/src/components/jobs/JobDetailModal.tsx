@@ -3,6 +3,7 @@
  * Docs: ../../../docs/COMPONENTS.md
  */
 import { useState, useEffect, useCallback, useRef } from 'react';
+import InfoTip from '../common/InfoTip';
 import { Link as RouterLink, useLocation } from 'react-router-dom';
 import {
   Dialog,
@@ -1600,9 +1601,12 @@ function JobDetailModal({
                       />
                     </Grid>
                     <Grid item xs={12} id="job-site-address">
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1, fontWeight: 600 }}>
-                        Job site address
-                      </Typography>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                          Job site address
+                        </Typography>
+                        <InfoTip title="Latitude and longitude are optional. Use them when the map cannot find the street." />
+                      </Box>
                       <Grid container spacing={1.5}>
                         <Grid item xs={12}>
                           <TextField
@@ -1661,9 +1665,6 @@ function JobDetailModal({
                           />
                         </Grid>
                       </Grid>
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                        Latitude and longitude are optional. Use them when the map cannot find the street.
-                      </Typography>
                     </Grid>
                     <Grid item xs={12} sm={6} md={4}>
                       <FormControl fullWidth size="small">

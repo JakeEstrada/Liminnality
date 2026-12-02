@@ -5,6 +5,7 @@
  * Docs: ../../../docs/PAGES.md#calendarpagetsx
  */
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import { useNavigate } from 'react-router-dom';
 import {
   Box,
@@ -3191,11 +3192,11 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
       />
 
       <Dialog open={installerSettingsOpen} onClose={() => setInstallerSettingsOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>Installer order settings</DialogTitle>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          Installer order settings
+          <InfoTip title="Set the default installer names and order used in calendar lanes and installer suggestions." />
+        </DialogTitle>
         <DialogContent>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Set the default installer names and order used in calendar lanes and installer suggestions.
-          </Typography>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
             {installerDraftOrder.map((name, idx) => (
               <Box key={`installer-draft-${idx}`} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>

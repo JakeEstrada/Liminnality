@@ -4,6 +4,7 @@
  * Docs: ../../../docs/PAGES.md#commissionlogspagetsx
  */
 import { useCallback, useEffect, useMemo, useRef, useState, Fragment, type CSSProperties, type MouseEvent } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import {
   alpha,
   Box,
@@ -956,7 +957,16 @@ function CheckGroupDialog({
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
-      <DialogTitle>{isPayMode ? 'Set group to paid' : 'Edit check number'}</DialogTitle>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+        {isPayMode ? 'Set group to paid' : 'Edit check number'}
+        <InfoTip
+          title={
+            isPayMode
+              ? 'All payments in this group will use the same check number and be marked salesman paid.'
+              : 'Updates the check number and paid date for every payment in this group. Salesman paid status is not changed.'
+          }
+        />
+      </DialogTitle>
       <DialogContent>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           {group.entries.length} payment{group.entries.length === 1 ? '' : 's'} ·{' '}
@@ -1001,11 +1011,6 @@ function CheckGroupDialog({
           onChange={(e) => setPaidDate(e.target.value)}
           InputLabelProps={{ shrink: true }}
         />
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
-          {isPayMode
-            ? 'All payments in this group will use the same check number and be marked salesman paid.'
-            : 'Updates the check number and paid date for every payment in this group. Salesman paid status is not changed.'}
-        </Typography>
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
@@ -2450,6 +2455,13 @@ function AdjustmentPaymentCard({
           color={isDeduction ? 'warning' : adjustment.salesmanPaid ? 'success' : 'info'}
           sx={{ height: 22, fontSize: '0.7rem', flexShrink: 0 }}
         />
+        <InfoTip
+          title={
+            isDeduction
+              ? 'Reduces the commission balance without paying the salesman. Use it for subcontractor costs or write-offs.'
+              : 'Manual payment outside the job payment schedule. Use negative amounts for paybacks.'
+          }
+        />
         <Tooltip title={isDeduction ? 'Remove deduction' : 'Remove adjustment'}>
           <IconButton
             size="small"
@@ -2461,11 +2473,6 @@ function AdjustmentPaymentCard({
           </IconButton>
         </Tooltip>
       </Box>
-      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.25 }}>
-        {isDeduction
-          ? 'Reduces the commission balance without paying the salesman — e.g. subcontractor costs, write-offs.'
-          : 'Manual payment outside the job payment schedule. Use negative amounts for paybacks.'}
-      </Typography>
       {isDeduction ? (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           <TextField
@@ -2733,12 +2740,11 @@ function SettleRemainderDialog({ open, balance, onClose, onConfirm }: SettleRema
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
-      <DialogTitle>Settle remainder</DialogTitle>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+        Settle remainder
+        <InfoTip title="Records a deduction so the commission balance goes to zero. This does not pay the salesman. It documents why the remaining amount is not owed." />
+      </DialogTitle>
       <DialogContent>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Records a deduction so the commission balance goes to zero. This does not pay the salesman
-          — it documents why the remaining amount is not owed.
-        </Typography>
         <TextField
           fullWidth
           size="small"

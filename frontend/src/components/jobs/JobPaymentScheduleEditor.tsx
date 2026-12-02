@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import {
   Alert,
   Box,
@@ -292,14 +293,13 @@ export default function JobPaymentScheduleEditor({ job, onSave, saving = false, 
   return (
     <Paper sx={{ p: 2 }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, gap: 1, flexWrap: 'wrap' }}>
-        <Box>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
           <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
             Payment Schedule & History
           </Typography>
-          <Typography variant="caption" color="text.secondary">
-            Base contract: {formatMoney(contractBase)} (change orders excluded). Use labels like
-            Deposit or Final for special types; everything else is a milestone.
-          </Typography>
+          <InfoTip
+            title={`Base contract: ${formatMoney(contractBase)} (change orders excluded). Use labels like Deposit or Final for special types; everything else is a milestone.`}
+          />
         </Box>
         {!readOnly && (
           <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>

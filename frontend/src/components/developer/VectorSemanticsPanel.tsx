@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import {
   Box,
   Button,
@@ -299,9 +300,9 @@ export default function VectorSemanticsPanel() {
 
   return (
     <Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Every job with a stored vector is in the list. The dense group is the kind of work that shows up again and again. A job with few close neighbors is unusual. Type words from the worksheet, a part number, or a size to filter.
-      </Typography>
+      <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1 }}>
+        <InfoTip title="Every job with a stored vector is in the list. The dense group is the kind of work that shows up again and again. A job with few close neighbors is unusual. Type words from the worksheet, a part number, or a size to filter." />
+      </Box>
 
       {page?.popularity?.most?.say ? (
         <Paper sx={{ p: 2, mb: 2, borderRadius: 2 }}>
@@ -519,12 +520,12 @@ export default function VectorSemanticsPanel() {
       ) : null}
 
       <Paper sx={{ p: 2, borderRadius: 2 }}>
-        <Typography variant="h6" sx={{ fontWeight: 600 }}>
-          Ask about this vector
-        </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 1.5 }}>
-          Ask why a job is close, what one number is, or why “instead of” does not push a line away.
-        </Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1.5 }}>
+          <Typography variant="h6" sx={{ fontWeight: 600 }}>
+            Ask about this vector
+          </Typography>
+          <InfoTip title="Ask why a job is close, what one number is, or why “instead of” does not push a line away." />
+        </Box>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 1.5 }}>
           {messages.map((message, index) => (
             <Box

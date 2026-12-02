@@ -1,5 +1,6 @@
 // @ts-nocheck — large modal; tighten types incrementally
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import InfoTip from '../common/InfoTip';
 import {
   Dialog,
   DialogTitle,
@@ -1229,6 +1230,7 @@ function AddJobModal({
             ) : null}
           </Box>
 
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
           <FormControlLabel
             control={
               <Checkbox
@@ -1239,9 +1241,8 @@ function AddJobModal({
             }
             label="Save the customer only — don't add a pipeline job"
           />
-          <Typography variant="caption" color="text.secondary" sx={{ mt: -1 }}>
-            Use this for a contractor or company. Their address stays on the customer. A project address can be added later when you create the job.
-          </Typography>
+          <InfoTip title="Use this for a contractor or company. Their address stays on the customer. A project address can be added later when you create the job." />
+          </Box>
 
           {!customerOnly && duplicateJobs.length ? (
             <Alert severity="warning">

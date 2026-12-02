@@ -5,8 +5,8 @@
  * Docs: ../../../docs/PAGES.md#rfidpagetsx
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import {
-  Alert,
   Box,
   Button,
   Card,
@@ -419,6 +419,7 @@ function RfidPage() {
           <Typography variant="h5" component="h1">
             RFID scans
           </Typography>
+          <InfoTip title="Map a tag, kiosk PIN, or phone number to an employee name. A registered number clocks in by texting the shop line in, out, a period, or a blank message. Anything else stays a normal text and is not a punch." />
           {liveLabel ? (
             <Typography
               variant="caption"
@@ -441,22 +442,14 @@ function RfidPage() {
         </IconButton>
       </Box>
 
-      <Alert severity="info" sx={{ mb: 3 }}>
-        Map a tag, kiosk PIN, or phone number to an employee name. A registered number clocks in by texting
-        the shop line <strong>in</strong>, <strong>out</strong>, a period, or a blank/space. Anything else
-        stays a normal text and is not a punch.
-      </Alert>
-
       <Card variant="outlined" sx={{ mb: 3 }}>
         <CardContent>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1 }}>
-            Payroll roster
-          </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            These names are the employee list on payroll. Add a name, or upload a text or CSV file with one
-            name per line. A column named Name works too. Tag, PIN, and phone numbers already saved for that
-            name stay attached. Uploading adds people and does not remove anyone.
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+              Payroll roster
+            </Typography>
+            <InfoTip title="These names are the employee list on payroll. Add a name, or upload a text or CSV file with one name per line. A column named Name works too. Tag, PIN, and phone numbers already saved for that name stay attached. Uploading adds people and does not remove anyone." />
+          </Box>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'flex-start', mb: 2 }}>
             <TextField
               label="Employee name"
@@ -567,9 +560,12 @@ function RfidPage() {
 
       <Card variant="outlined" sx={{ mb: 3 }}>
         <CardContent>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 2 }}>
-            Register tag
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+              Register tag
+            </Typography>
+            <InfoTip title="Scan once on the Pi and copy the UID from its console, or from the scan log below if it already logged as Unknown." />
+          </Box>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'flex-start' }}>
             <TextField
               label="Tag UID"
@@ -591,18 +587,17 @@ function RfidPage() {
               {savingTag ? <CircularProgress size={22} /> : 'Save mapping'}
             </Button>
           </Box>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-            Scan once on the Pi and copy the UID from its console, or from the scan log below if it already logged as
-            Unknown.
-          </Typography>
         </CardContent>
       </Card>
 
       <Card variant="outlined" sx={{ mb: 3 }}>
         <CardContent>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 2 }}>
-            Register kiosk PIN
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+              Register kiosk PIN
+            </Typography>
+            <InfoTip title="Used when RFID is unavailable. Employees tap the kiosk logo and enter this PIN." />
+          </Box>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'flex-start' }}>
             <TextField
               label="4-digit PIN"
@@ -625,17 +620,17 @@ function RfidPage() {
               {savingPin ? <CircularProgress size={22} /> : 'Save PIN'}
             </Button>
           </Box>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-            Used when RFID is unavailable. Employees tap the kiosk logo and enter this PIN.
-          </Typography>
         </CardContent>
       </Card>
 
       <Card variant="outlined" sx={{ mb: 3 }}>
         <CardContent>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 2 }}>
-            Register text-in number
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+              Register text-in number
+            </Typography>
+            <InfoTip title="Use the same name as their tag or PIN so timesheets stay on one person. They text in or out, or a time like in 634 or out 234. Miles: 102 saves that day's miles." />
+          </Box>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, alignItems: 'flex-start' }}>
             <TextField
               label="Phone number"
@@ -658,11 +653,6 @@ function RfidPage() {
               {savingPhone ? <CircularProgress size={22} /> : 'Save number'}
             </Button>
           </Box>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-            Use the same name as their tag or PIN so timesheets stay on one person. They text the shop
-            number <strong>in</strong>, <strong>out</strong>, <strong>.</strong>, or a space. Notes like
-            mileage stay in the inbox and do not clock them.
-          </Typography>
         </CardContent>
       </Card>
 

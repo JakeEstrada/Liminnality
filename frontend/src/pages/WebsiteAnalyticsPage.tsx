@@ -4,6 +4,7 @@
  * Tabs: campaign | traffic  (?tab=)
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import { useSearchParams } from 'react-router-dom';
 import {
   Accordion,
@@ -1055,6 +1056,7 @@ function WebsiteAnalyticsPage() {
                 color={live ? 'success' : 'default'}
                 variant={live ? 'filled' : 'outlined'}
               />
+              <InfoTip title="Tap This is me on your own rows, then switch to Not me. Shop visits stay, and your visits drop out of the counts and the log." />
             </Box>
             <ToggleButtonGroup
               exclusive
@@ -1081,13 +1083,7 @@ function WebsiteAnalyticsPage() {
                 />
               ))}
             </Box>
-          ) : (
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              {hideMine
-                ? 'Not me is on. Tap This is me on your own rows so shop visits stay and yours drop out of the counts and log.'
-                : 'Tap This is me on your rows, then switch to Not me to see everyone else.'}
-            </Typography>
-          )}
+          ) : null}
 
           <Box
             sx={{

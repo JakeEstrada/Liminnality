@@ -12,6 +12,7 @@ import {
   Typography,
 } from '@mui/material';
 import { Close as CloseIcon } from '@mui/icons-material';
+import InfoTip from '../common/InfoTip';
 import axios from 'axios';
 import ContractCoverSheets, { writeContractCoverPrintData } from './ContractCoverSheets';
 import {
@@ -308,7 +309,12 @@ export default function JobCoverPagesDialog({ open, onClose, job }) {
       PaperProps={{ sx: { maxWidth: step === 'details' ? 560 : 920, width: '100%' } }}
     >
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-        {step === 'details' ? 'Contract details' : 'Cover page'}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          {step === 'details' ? 'Contract details' : 'Cover page'}
+          {step === 'details' ? (
+            <InfoTip title="Enter the QuickBooks estimate number and confirm the customer details. Payment terms come from this job's total and schedule." />
+          ) : null}
+        </Box>
         <IconButton size="small" onClick={onClose} aria-label="Close">
           <CloseIcon />
         </IconButton>
@@ -316,10 +322,6 @@ export default function JobCoverPagesDialog({ open, onClose, job }) {
       <DialogContent dividers>
         {step === 'details' ? (
           <Box>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
-              Enter the QuickBooks estimate number and confirm the customer details. Payment terms come from
-              this job&apos;s total and schedule.
-            </Typography>
             {total <= 0 ? (
               <Alert severity="warning" sx={{ mb: 2 }}>
                 This job has no contract amount yet. Add a job total so the contract total fills in.

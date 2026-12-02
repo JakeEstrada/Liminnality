@@ -4,6 +4,7 @@
  * Docs: ../../../docs/PAGES.md#accountsettingspagetsx
  */
 import { useState, useEffect } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import {
   Box,
   Container,
@@ -377,13 +378,12 @@ function AccountSettingsPage() {
             </Grid>
 
             <Grid item xs={12}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>
-                Profile photo
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                One image for your account (shown in the header next to your name). PNG, JPG, GIF, WebP, or SVG.
-                Max 2&nbsp;MB.
-              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                  Profile photo
+                </Typography>
+                <InfoTip title="One image for your account, shown in the header next to your name. PNG, JPG, GIF, WebP, or SVG. Max 2 MB." />
+              </Box>
               <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 3, flexWrap: 'wrap' }}>
                 <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
                   <ProfilePhotoFieldPreview
@@ -506,11 +506,8 @@ function AccountSettingsPage() {
           <Typography variant="h6" sx={{ fontWeight: 600 }}>
             Sensitive data
           </Typography>
+          <InfoTip title="Turn this on if you want job totals hidden until a PIN is entered. Leave it off so amounts stay visible." />
         </Box>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Turn this on if you want job totals hidden until a PIN is entered. Leave it off so amounts
-          stay visible.
-        </Typography>
         <FormControlLabel
           control={
             <Switch
@@ -548,10 +545,8 @@ function AccountSettingsPage() {
             <Typography variant="h6" sx={{ fontWeight: 600 }}>
               Shop View Sensitive Amounts
             </Typography>
+            <InfoTip title="Amounts and financial totals stay hidden in Shop View unless you enable this setting." />
           </Box>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Amounts and financial totals stay hidden in Shop View unless you enable this setting.
-          </Typography>
           <FormControlLabel
             control={
               <Switch
@@ -711,12 +706,12 @@ function AccountSettingsPage() {
               : '0 2px 12px rgba(0, 0, 0, 0.06)',
         }}
       >
-        <Typography variant="h6" sx={{ fontWeight: 600, mb: 0.5 }}>
-          Advanced
-        </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Choose which sidebar tabs stay visible. Dashboard, Pipeline, Customers, and Calendar always stay on.
-        </Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+          <Typography variant="h6" sx={{ fontWeight: 600 }}>
+            Advanced
+          </Typography>
+          <InfoTip title="Choose which sidebar tabs stay visible. Dashboard, Pipeline, Customers, and Calendar always stay on." />
+        </Box>
         {navGroups.map((group) => (
           <Box key={group} sx={{ mb: 2 }}>
             <Typography variant="overline" color="text.secondary">

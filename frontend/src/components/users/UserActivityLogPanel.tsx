@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import InfoTip from '../common/InfoTip';
 import {
   Box,
   Button,
@@ -183,10 +184,9 @@ export default function UserActivityLogPanel({
 
   return (
     <Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Live log of sign-ins, pages opened, and clicks. New activity appears as it happens, with IP
-        address and location.
-      </Typography>
+      <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1 }}>
+        <InfoTip title="Live log of sign-ins, pages opened, and clicks. New activity appears as it happens, with IP address and location." />
+      </Box>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, mb: 2, alignItems: 'center' }}>
         <FormControl size="small" sx={{ minWidth: 220 }}>
           <InputLabel>User</InputLabel>

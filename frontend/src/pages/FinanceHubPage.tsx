@@ -6,6 +6,7 @@
  */
 // @ts-nocheck — large page; tighten types incrementally
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import InfoTip from '../components/common/InfoTip';
 import { useSearchParams } from 'react-router-dom';
 import {
   Autocomplete,
@@ -1754,13 +1755,12 @@ function FinanceHubPage() {
           ) : activeTab === 'change-orders' ? (
             <Card>
               <CardContent sx={{ p: { xs: 2, sm: 3 } }}>
-                <Typography variant="h5" sx={{ fontWeight: 600, mb: 1 }}>
-                  Change Orders
-                </Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                  Same PDF layout as an invoice, titled Change Order, numbered as CO (not INV). Create change orders from a
-                  job&apos;s Files tab — estimate-style lines you edit — then find them listed here.
-                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+                  <Typography variant="h5" sx={{ fontWeight: 600 }}>
+                    Change Orders
+                  </Typography>
+                  <InfoTip title="Same PDF layout as an invoice, titled Change Order, numbered as CO. Create change orders from a job's Files tab, then find them listed here." />
+                </Box>
                 {loadingChangeOrders ? (
                   <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
                     <CircularProgress size={32} />
@@ -1812,13 +1812,12 @@ function FinanceHubPage() {
           ) : activeTab === 'payment-schedules' ? (
             <Card>
               <CardContent sx={{ p: { xs: 2, sm: 3 } }}>
-                <Typography variant="h5" sx={{ fontWeight: 600, mb: 1 }}>
-                  Payment Schedules
-                </Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                  Planned payment milestones per job (base contract only — change orders are tracked separately).
-                  Edit schedules from a job&apos;s Files tab.
-                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 2 }}>
+                  <Typography variant="h5" sx={{ fontWeight: 600 }}>
+                    Payment Schedules
+                  </Typography>
+                  <InfoTip title="Planned payment milestones per job. The base contract only. Change orders are tracked separately. Edit schedules from a job's Files tab." />
+                </Box>
                 {loadingPaymentSchedules ? (
                   <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
                     <CircularProgress size={32} />
@@ -2695,11 +2694,11 @@ function FinanceHubPage() {
         maxWidth="sm"
         fullWidth
       >
-        <DialogTitle>Edit estimate header</DialogTitle>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          Edit estimate header
+          <InfoTip title="This information appears at the top of every estimate PDF and printout for your organization." />
+        </DialogTitle>
         <DialogContent>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            This information appears at the top of every estimate PDF and printout for your organization.
-          </Typography>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <Box>
               <Typography variant="subtitle2" sx={{ mb: 1 }}>
