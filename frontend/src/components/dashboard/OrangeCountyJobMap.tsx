@@ -893,47 +893,47 @@ export default function OrangeCountyJobMap({
           <Box
             sx={{
               position: 'absolute',
-              left: 12,
-              bottom: 12,
+              left: 24,
+              bottom: 24,
               zIndex: 500,
-              minWidth: 220,
-              maxWidth: 360,
-              px: 1.5,
-              py: 1.25,
-              borderRadius: 1.5,
+              minWidth: 440,
+              maxWidth: 720,
+              px: 3,
+              py: 2.5,
+              borderRadius: 3,
               color: 'common.white',
-              background: 'rgba(15, 20, 25, 0.88)',
-              border: '1px solid rgba(255,255,255,0.16)',
+              background: '#0f1419',
+              border: '1px solid #3a3f46',
               pointerEvents: 'none',
             }}
           >
-            <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+            <Typography sx={{ fontSize: 28, fontWeight: 700, lineHeight: 1.25 }}>
               {readout.label || 'Sprinter'}
               {positionIsSample ? ' · sample' : ''}
             </Typography>
-            <Typography variant="body2" sx={{ mt: 0.5, fontVariantNumeric: 'tabular-nums' }}>
+            <Typography sx={{ mt: 1, fontSize: 28, lineHeight: 1.3, fontVariantNumeric: 'tabular-nums' }}>
               {readout.latitude.toFixed(6)}, {readout.longitude.toFixed(6)}
             </Typography>
-            <Typography variant="body2" sx={{ mt: 0.25 }}>
+            <Typography sx={{ mt: 0.5, fontSize: 28, lineHeight: 1.3 }}>
               {readout.speedKmh == null ? '--' : `${readout.speedKmh} km/h`}
               {' · '}
               {readout.altitudeM == null ? '--' : `${readout.altitudeM} m`}
               {' · '}
               {readout.satellites == null ? '--' : `${readout.satellites} sats`}
             </Typography>
-            <Typography variant="caption" sx={{ display: 'block', mt: 0.25, opacity: 0.8 }}>
+            <Typography sx={{ display: 'block', mt: 0.5, fontSize: 24, lineHeight: 1.3 }}>
               {formatUtcClock(readout.timestamp)}
               {vanAgeSeconds(readout.timestamp, clock) == null
                 ? ''
                 : ` · ${vanAgeSeconds(readout.timestamp, clock)}s ago`}
             </Typography>
             {engineIsSample && !positionIsSample ? (
-              <Typography variant="caption" sx={{ display: 'block', mt: 0.75, opacity: 0.8 }}>
+              <Typography sx={{ display: 'block', mt: 1.5, fontSize: 24, lineHeight: 1.3 }}>
                 Sample
               </Typography>
             ) : null}
             {readoutEngine.map((line) => (
-              <Typography key={line} variant="body2" sx={{ mt: 0.25 }}>
+              <Typography key={line} sx={{ mt: 0.5, fontSize: 28, lineHeight: 1.3 }}>
                 {line}
               </Typography>
             ))}
@@ -946,7 +946,7 @@ export default function OrangeCountyJobMap({
             sx={{
               position: 'absolute',
               left: 16,
-              bottom: readout ? 118 + readoutEngine.length * 22 + (engineIsSample ? 22 : 0) : 16,
+              bottom: readout ? 236 + readoutEngine.length * 44 + (engineIsSample ? 44 : 0) : 16,
               maxWidth: 360,
               zIndex: 500,
               textShadow: '0 1px 4px rgba(0,0,0,0.7)',
