@@ -43,8 +43,39 @@ function parseTelemetry(body) {
       altitudeM: altitudeM === null ? null : Math.round(altitudeM),
       satellites,
       recordedAt,
+      rpm: optionalInt(body.rpm, 0, 8000),
+      coolantC: optionalInt(body.coolant_c, -40, 200),
+      engineLoadPct: optionalInt(body.engine_load_pct, 0, 100),
+      throttlePct: optionalInt(body.throttle_pct, 0, 100),
+      fuelLevelPct: optionalInt(body.fuel_level_pct, 0, 100),
+      intakeC: optionalInt(body.intake_c, -40, 200),
+      oilC: optionalInt(body.oil_c, -40, 250),
+      fuelRateLph: optionalDecimal(body.fuel_rate_lph, 0, 80),
+      batteryV: optionalDecimal(body.battery_v, 6, 18),
+      troubleCodes: optionalCodes(body.trouble_codes),
     },
   };
+}
+
+function optionalInt(value, min, max) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < min || number > max) return null;
+  return number;
+}
+
+function optionalDecimal(value, min, max) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < min || number > max) return null;
+  return Math.round(number * 10) / 10;
+}
+
+function optionalCodes(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const text = String(value).trim().toUpperCase();
+  if (!/^[PCBU][0-9A-F]{4}(?:,[PCBU][0-9A-F]{4}){0,7}$/.test(text)) return null;
+  return text;
 }
 
 const VEHICLE_ONLINE_MS = 60 * 1000;

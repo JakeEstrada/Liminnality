@@ -217,6 +217,16 @@ type VanFix = {
   speedKmh: number | null;
   altitudeM: number | null;
   satellites: number | null;
+  rpm?: number | null;
+  coolantC?: number | null;
+  engineLoadPct?: number | null;
+  throttlePct?: number | null;
+  fuelLevelPct?: number | null;
+  intakeC?: number | null;
+  oilC?: number | null;
+  fuelRateLph?: number | null;
+  batteryV?: number | null;
+  troubleCodes?: string | null;
   timestamp: string;
 };
 
@@ -241,6 +251,37 @@ function vanIcon() {
     iconAnchor: [18, 10],
     tooltipAnchor: [0, -12],
   });
+}
+
+function formatUtcClock(timestamp: string) {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return '--';
+  return `${date.toISOString().slice(11, 19)} UTC`;
+}
+
+function engineLines(van: VanFix) {
+  const lines: string[] = [];
+  const keep = (item: string | null): item is string => item != null;
+  const motion = [
+    van.rpm == null ? null : `${van.rpm} rpm`,
+    van.engineLoadPct == null ? null : `${van.engineLoadPct}% load`,
+    van.throttlePct == null ? null : `${van.throttlePct}% throttle`,
+  ].filter(keep);
+  if (motion.length) lines.push(motion.join(' · '));
+  const heat = [
+    van.coolantC == null ? null : `${van.coolantC}°C coolant`,
+    van.oilC == null ? null : `${van.oilC}°C oil`,
+    van.intakeC == null ? null : `${van.intakeC}°C intake`,
+  ].filter(keep);
+  if (heat.length) lines.push(heat.join(' · '));
+  const fuel = [
+    van.fuelLevelPct == null ? null : `${van.fuelLevelPct}% fuel`,
+    van.fuelRateLph == null ? null : `${van.fuelRateLph} L/h`,
+    van.batteryV == null ? null : `${Number(van.batteryV).toFixed(1)} V`,
+  ].filter(keep);
+  if (fuel.length) lines.push(fuel.join(' · '));
+  if (van.troubleCodes) lines.push(`Codes ${van.troubleCodes.replace(/,/g, ', ')}`);
+  return lines;
 }
 
 function vanLabel(van: VanFix) {
@@ -593,6 +634,10 @@ export default function OrangeCountyJobMap({
   }, [fullScreen]);
 
   const fieldSx = { minWidth: { xs: '100%', sm: 140 }, flex: { sm: '0 0 auto' } };
+  const liveVan = [...vans]
+    .filter((van) => vanIsOnline(van.timestamp, clock))
+    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))[0];
+  const liveEngine = liveVan ? engineLines(liveVan) : [];
 
   return (
     <Paper
@@ -819,6 +864,50 @@ export default function OrangeCountyJobMap({
         }}
       >
         <Box ref={hostRef} sx={{ position: 'absolute', inset: 0 }} />
+        {liveVan ? (
+          <Box
+            sx={{
+              position: 'absolute',
+              left: 12,
+              bottom: 12,
+              zIndex: 500,
+              minWidth: 220,
+              maxWidth: 360,
+              px: 1.5,
+              py: 1.25,
+              borderRadius: 1.5,
+              color: 'common.white',
+              background: 'rgba(15, 20, 25, 0.88)',
+              border: '1px solid rgba(255,255,255,0.16)',
+              pointerEvents: 'none',
+            }}
+          >
+            <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+              {liveVan.label || 'Sprinter'}
+            </Typography>
+            <Typography variant="body2" sx={{ mt: 0.5, fontVariantNumeric: 'tabular-nums' }}>
+              {liveVan.latitude.toFixed(6)}, {liveVan.longitude.toFixed(6)}
+            </Typography>
+            <Typography variant="body2" sx={{ mt: 0.25 }}>
+              {liveVan.speedKmh == null ? '--' : `${liveVan.speedKmh} km/h`}
+              {' · '}
+              {liveVan.altitudeM == null ? '--' : `${liveVan.altitudeM} m`}
+              {' · '}
+              {liveVan.satellites == null ? '--' : `${liveVan.satellites} sats`}
+            </Typography>
+            <Typography variant="caption" sx={{ display: 'block', mt: 0.25, opacity: 0.8 }}>
+              {formatUtcClock(liveVan.timestamp)}
+              {vanAgeSeconds(liveVan.timestamp, clock) == null
+                ? ''
+                : ` · ${vanAgeSeconds(liveVan.timestamp, clock)}s ago`}
+            </Typography>
+            {liveEngine.map((line) => (
+              <Typography key={line} variant="body2" sx={{ mt: 0.25 }}>
+                {line}
+              </Typography>
+            ))}
+          </Box>
+        ) : null}
         {!visiblePins.length ? (
           <Typography
             variant="body2"
@@ -826,7 +915,7 @@ export default function OrangeCountyJobMap({
             sx={{
               position: 'absolute',
               left: 16,
-              bottom: 16,
+              bottom: liveVan ? 118 + liveEngine.length * 22 : 16,
               maxWidth: 360,
               zIndex: 500,
               textShadow: '0 1px 4px rgba(0,0,0,0.7)',

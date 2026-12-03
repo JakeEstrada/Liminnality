@@ -25,6 +25,45 @@ test('a current GPS fix is stored as a vehicle sample', () => {
   assert.equal(parsed.sample.recordedAt.toISOString(), '2026-12-02T20:49:37.000Z');
 });
 
+test('engine readings are kept when the van sends them', () => {
+  const parsed = parseTelemetry({
+    ...sample,
+    rpm: 850,
+    coolant_c: 88,
+    engine_load_pct: 23,
+    throttle_pct: 0,
+    fuel_level_pct: 64,
+    intake_c: 32,
+    oil_c: 90,
+    fuel_rate_lph: 4.55,
+    battery_v: 12.64,
+    trouble_codes: 'P0401,P0300',
+  });
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.sample.rpm, 850);
+  assert.equal(parsed.sample.coolantC, 88);
+  assert.equal(parsed.sample.engineLoadPct, 23);
+  assert.equal(parsed.sample.throttlePct, 0);
+  assert.equal(parsed.sample.fuelLevelPct, 64);
+  assert.equal(parsed.sample.intakeC, 32);
+  assert.equal(parsed.sample.oilC, 90);
+  assert.equal(parsed.sample.fuelRateLph, 4.6);
+  assert.equal(parsed.sample.batteryV, 12.6);
+  assert.equal(parsed.sample.troubleCodes, 'P0401,P0300');
+});
+
+test('a gps fix without engine data still stores', () => {
+  const parsed = parseTelemetry(sample);
+  assert.equal(parsed.sample.rpm, null);
+  assert.equal(parsed.sample.batteryV, null);
+  assert.equal(parsed.sample.troubleCodes, null);
+  const junk = parseTelemetry({ ...sample, rpm: 'fast', trouble_codes: 'not-a-code', battery_v: 40 });
+  assert.equal(junk.error, undefined);
+  assert.equal(junk.sample.rpm, null);
+  assert.equal(junk.sample.troubleCodes, null);
+  assert.equal(junk.sample.batteryV, null);
+});
+
 test('speed and altitude may be null', () => {
   const parsed = parseTelemetry({ ...sample, speed_kmh: null, altitude_m: null });
   assert.equal(parsed.sample.speedKmh, null);
