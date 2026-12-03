@@ -259,27 +259,6 @@ function formatUtcClock(timestamp: string) {
   return `${date.toISOString().slice(11, 19)} UTC`;
 }
 
-const SAMPLE_VAN: VanFix = {
-  deviceId: 'sample',
-  label: 'Sprinter',
-  latitude: 33.613865,
-  longitude: -117.704636,
-  speedKmh: 42,
-  altitudeM: 28,
-  satellites: 14,
-  rpm: 1850,
-  coolantC: 88,
-  engineLoadPct: 34,
-  throttlePct: 18,
-  fuelLevelPct: 64,
-  intakeC: 32,
-  oilC: 91,
-  fuelRateLph: 6.4,
-  batteryV: 13.8,
-  troubleCodes: 'P0401',
-  timestamp: new Date(0).toISOString(),
-};
-
 function engineLines(van: VanFix) {
   const lines: string[] = [];
   const keep = (item: string | null): item is string => item != null;
@@ -658,11 +637,8 @@ export default function OrangeCountyJobMap({
   const liveVan = [...vans]
     .filter((van) => vanIsOnline(van.timestamp, clock))
     .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))[0];
-  const liveEngine = liveVan ? engineLines(liveVan) : [];
-  const readout = fullScreen ? liveVan ?? { ...SAMPLE_VAN, timestamp: new Date(clock).toISOString() } : null;
-  const engineIsSample = Boolean(fullScreen && readout && liveEngine.length === 0);
-  const readoutEngine = engineIsSample ? engineLines(SAMPLE_VAN) : liveEngine;
-  const positionIsSample = Boolean(fullScreen && readout && !liveVan);
+  const readout = fullScreen ? liveVan : null;
+  const readoutEngine = readout ? engineLines(readout) : [];
 
   return (
     <Paper
@@ -909,7 +885,6 @@ export default function OrangeCountyJobMap({
           >
             <Typography sx={{ fontSize: 28, fontWeight: 700, lineHeight: 1.25 }}>
               {readout.label || 'Sprinter'}
-              {positionIsSample ? ' · sample' : ''}
             </Typography>
             <Typography sx={{ mt: 1, fontSize: 28, lineHeight: 1.3, fontVariantNumeric: 'tabular-nums' }}>
               {readout.latitude.toFixed(6)}, {readout.longitude.toFixed(6)}
@@ -927,11 +902,6 @@ export default function OrangeCountyJobMap({
                 ? ''
                 : ` · ${vanAgeSeconds(readout.timestamp, clock)}s ago`}
             </Typography>
-            {engineIsSample && !positionIsSample ? (
-              <Typography sx={{ display: 'block', mt: 1.5, fontSize: 24, lineHeight: 1.3 }}>
-                Sample
-              </Typography>
-            ) : null}
             {readoutEngine.map((line) => (
               <Typography key={line} sx={{ mt: 0.5, fontSize: 28, lineHeight: 1.3 }}>
                 {line}
@@ -946,7 +916,7 @@ export default function OrangeCountyJobMap({
             sx={{
               position: 'absolute',
               left: 16,
-              bottom: readout ? 236 + readoutEngine.length * 44 + (engineIsSample ? 44 : 0) : 16,
+              bottom: readout ? 236 + readoutEngine.length * 44 : 16,
               maxWidth: 360,
               zIndex: 500,
               textShadow: '0 1px 4px rgba(0,0,0,0.7)',
