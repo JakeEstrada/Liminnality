@@ -259,6 +259,27 @@ function formatUtcClock(timestamp: string) {
   return `${date.toISOString().slice(11, 19)} UTC`;
 }
 
+const SAMPLE_VAN: VanFix = {
+  deviceId: 'sample',
+  label: 'Sprinter',
+  latitude: 33.613865,
+  longitude: -117.704636,
+  speedKmh: 42,
+  altitudeM: 28,
+  satellites: 14,
+  rpm: 1850,
+  coolantC: 88,
+  engineLoadPct: 34,
+  throttlePct: 18,
+  fuelLevelPct: 64,
+  intakeC: 32,
+  oilC: 91,
+  fuelRateLph: 6.4,
+  batteryV: 13.8,
+  troubleCodes: 'P0401',
+  timestamp: new Date(0).toISOString(),
+};
+
 function engineLines(van: VanFix) {
   const lines: string[] = [];
   const keep = (item: string | null): item is string => item != null;
@@ -638,6 +659,10 @@ export default function OrangeCountyJobMap({
     .filter((van) => vanIsOnline(van.timestamp, clock))
     .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))[0];
   const liveEngine = liveVan ? engineLines(liveVan) : [];
+  const readout = fullScreen ? liveVan ?? { ...SAMPLE_VAN, timestamp: new Date(clock).toISOString() } : null;
+  const engineIsSample = Boolean(fullScreen && readout && liveEngine.length === 0);
+  const readoutEngine = engineIsSample ? engineLines(SAMPLE_VAN) : liveEngine;
+  const positionIsSample = Boolean(fullScreen && readout && !liveVan);
 
   return (
     <Paper
@@ -864,7 +889,7 @@ export default function OrangeCountyJobMap({
         }}
       >
         <Box ref={hostRef} sx={{ position: 'absolute', inset: 0 }} />
-        {liveVan ? (
+        {readout ? (
           <Box
             sx={{
               position: 'absolute',
@@ -883,25 +908,31 @@ export default function OrangeCountyJobMap({
             }}
           >
             <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
-              {liveVan.label || 'Sprinter'}
+              {readout.label || 'Sprinter'}
+              {positionIsSample ? ' · sample' : ''}
             </Typography>
             <Typography variant="body2" sx={{ mt: 0.5, fontVariantNumeric: 'tabular-nums' }}>
-              {liveVan.latitude.toFixed(6)}, {liveVan.longitude.toFixed(6)}
+              {readout.latitude.toFixed(6)}, {readout.longitude.toFixed(6)}
             </Typography>
             <Typography variant="body2" sx={{ mt: 0.25 }}>
-              {liveVan.speedKmh == null ? '--' : `${liveVan.speedKmh} km/h`}
+              {readout.speedKmh == null ? '--' : `${readout.speedKmh} km/h`}
               {' · '}
-              {liveVan.altitudeM == null ? '--' : `${liveVan.altitudeM} m`}
+              {readout.altitudeM == null ? '--' : `${readout.altitudeM} m`}
               {' · '}
-              {liveVan.satellites == null ? '--' : `${liveVan.satellites} sats`}
+              {readout.satellites == null ? '--' : `${readout.satellites} sats`}
             </Typography>
             <Typography variant="caption" sx={{ display: 'block', mt: 0.25, opacity: 0.8 }}>
-              {formatUtcClock(liveVan.timestamp)}
-              {vanAgeSeconds(liveVan.timestamp, clock) == null
+              {formatUtcClock(readout.timestamp)}
+              {vanAgeSeconds(readout.timestamp, clock) == null
                 ? ''
-                : ` · ${vanAgeSeconds(liveVan.timestamp, clock)}s ago`}
+                : ` · ${vanAgeSeconds(readout.timestamp, clock)}s ago`}
             </Typography>
-            {liveEngine.map((line) => (
+            {engineIsSample && !positionIsSample ? (
+              <Typography variant="caption" sx={{ display: 'block', mt: 0.75, opacity: 0.8 }}>
+                Sample
+              </Typography>
+            ) : null}
+            {readoutEngine.map((line) => (
               <Typography key={line} variant="body2" sx={{ mt: 0.25 }}>
                 {line}
               </Typography>
@@ -915,7 +946,7 @@ export default function OrangeCountyJobMap({
             sx={{
               position: 'absolute',
               left: 16,
-              bottom: liveVan ? 118 + liveEngine.length * 22 : 16,
+              bottom: readout ? 118 + readoutEngine.length * 22 + (engineIsSample ? 22 : 0) : 16,
               maxWidth: 360,
               zIndex: 500,
               textShadow: '0 1px 4px rgba(0,0,0,0.7)',
