@@ -60,6 +60,23 @@ interface RosterProfile {
   onRoster?: boolean;
 }
 
+interface PunchReviewEvent {
+  eventId: string;
+  kioskId: string;
+  deviceLabel?: string;
+  displayName: string;
+  capturedAt: string;
+  receivedAt?: string;
+  outcome: string;
+  reason?: string;
+}
+
+interface PunchReview {
+  attentionCount: number;
+  oldestAttentionAt: string | null;
+  events: PunchReviewEvent[];
+}
+
 interface RfidScanRow {
   _id: string;
   uid: string;
@@ -90,6 +107,7 @@ function RfidPage() {
   const [pins, setPins] = useState<RfidPinRow[]>([]);
   const [phones, setPhones] = useState<RfidPhoneRow[]>([]);
   const [scans, setScans] = useState<RfidScanRow[]>([]);
+  const [punchReview, setPunchReview] = useState<PunchReview | null>(null);
   const [tagUid, setTagUid] = useState('');
   const [tagName, setTagName] = useState('');
   const [pinCode, setPinCode] = useState('');
@@ -120,6 +138,12 @@ function RfidPage() {
       setPins(pinsRes.data.pins || []);
       setPhones(phonesRes.data.phones || []);
       setScans(scansRes.data.scans || []);
+      try {
+        const reviewRes = await api.get<PunchReview>('/rfid/kiosk/punch-review');
+        setPunchReview(reviewRes.data);
+      } catch (reviewError) {
+        console.error(reviewError);
+      }
     } catch (error) {
       console.error(error);
       toast.error(isAxiosError(error) ? error.response?.data?.error || 'Failed to load RFID data' : 'Failed to load');
@@ -441,6 +465,46 @@ function RfidPage() {
           <RefreshIcon />
         </IconButton>
       </Box>
+
+      <Card variant="outlined" sx={{ mb: 3 }}>
+        <CardContent>
+          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+            Kiosk punches needing attention ({punchReview?.attentionCount ?? 0})
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 1.5 }}>
+            {punchReview?.oldestAttentionAt
+              ? `Oldest item ${format(new Date(punchReview.oldestAttentionAt), 'MMM d, yyyy h:mm a')}. `
+              : ''}
+            Punches still waiting on the shop kiosk, including the oldest pending time, are listed on that kiosk.
+          </Typography>
+          {punchReview && punchReview.events.length > 0 ? (
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Captured</TableCell>
+                  <TableCell>Employee</TableCell>
+                  <TableCell>Kiosk</TableCell>
+                  <TableCell>Why it was held</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {punchReview.events.map((event) => (
+                  <TableRow key={`${event.kioskId}-${event.eventId}`}>
+                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      {format(new Date(event.capturedAt), 'MMM d, yyyy h:mm:ss a')}
+                    </TableCell>
+                    <TableCell>{event.displayName}</TableCell>
+                    <TableCell>{event.deviceLabel || event.kioskId}</TableCell>
+                    <TableCell>{event.reason || event.outcome}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <Typography variant="body2">No punches need attention.</Typography>
+          )}
+        </CardContent>
+      </Card>
 
       <Card variant="outlined" sx={{ mb: 3 }}>
         <CardContent>

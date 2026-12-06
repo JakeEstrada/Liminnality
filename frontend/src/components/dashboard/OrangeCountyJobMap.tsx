@@ -209,6 +209,13 @@ function pinMatches(pin: MapPin, filters: MapFilters) {
 const OC_CENTER: L.LatLngExpression = [33.67, -117.78];
 const OC_BOUNDS = L.latLngBounds([33.28, -118.26], [34.04, -117.32]);
 
+type VanTrailPoint = {
+  latitude: number;
+  longitude: number;
+  timestamp: string;
+  readingId?: string | null;
+};
+
 type VanFix = {
   deviceId: string;
   label: string;
@@ -227,7 +234,10 @@ type VanFix = {
   fuelRateLph?: number | null;
   batteryV?: number | null;
   troubleCodes?: string | null;
+  readingId?: string | null;
   timestamp: string;
+  receivedAt?: string | null;
+  trail?: VanTrailPoint[];
 };
 
 const VAN_ONLINE_SECONDS = 60;
@@ -238,9 +248,36 @@ function vanAgeSeconds(timestamp: string, nowMs = Date.now()) {
   return Math.max(0, Math.round((nowMs - recorded) / 1000));
 }
 
-function vanIsOnline(timestamp: string, nowMs: number) {
-  const age = vanAgeSeconds(timestamp, nowMs);
+function formatAge(seconds: number | null) {
+  if (seconds == null) return '';
+  if (seconds < 60) return `${seconds}s ago`;
+  return `${Math.round(seconds / 60)} min ago`;
+}
+
+function vanContactTime(van: VanFix) {
+  return van.receivedAt || van.timestamp;
+}
+
+function vanIsOnline(van: VanFix, nowMs: number) {
+  const age = vanAgeSeconds(vanContactTime(van), nowMs);
   return age != null && age <= VAN_ONLINE_SECONDS;
+}
+
+function chooseDisplayedVan(previous: VanFix | undefined, incoming: VanFix): VanFix {
+  if (!previous) return incoming;
+  const previousMs = Date.parse(previous.timestamp);
+  const incomingMs = Date.parse(incoming.timestamp);
+  if (!Number.isFinite(previousMs) || !Number.isFinite(incomingMs)) return incoming;
+  const previousId = previous.readingId || '';
+  const incomingId = incoming.readingId || '';
+  const incomingWins =
+    incomingMs > previousMs || (incomingMs === previousMs && incomingId > previousId);
+  if (incomingWins) return incoming;
+  return {
+    ...previous,
+    receivedAt: incoming.receivedAt || previous.receivedAt,
+    trail: incoming.trail && incoming.trail.length ? incoming.trail : previous.trail,
+  };
 }
 
 function vanIcon() {
@@ -287,7 +324,7 @@ function engineLines(van: VanFix) {
 function vanLabel(van: VanFix) {
   const speed = van.speedKmh == null ? '--' : `${van.speedKmh} km/h`;
   const age = vanAgeSeconds(van.timestamp);
-  const ageText = age == null ? '' : age < 60 ? `${age}s ago` : `${Math.round(age / 60)} min ago`;
+  const ageText = formatAge(age);
   const sats = van.satellites == null ? '' : `${van.satellites} sats`;
   return [van.label || 'Sprinter', speed, sats, ageText].filter(Boolean).join(' · ');
 }
@@ -356,6 +393,7 @@ export default function OrangeCountyJobMap({
   const vansRef = useRef<VanFix[]>([]);
   const vanLayerRef = useRef<L.LayerGroup | null>(null);
   const vanMarkersRef = useRef<Map<string, L.Marker>>(new Map());
+  const vanTrailsRef = useRef<Map<string, L.Polyline>>(new Map());
   const didFitVan = useRef(false);
   vansRef.current = vans;
   const [pins, setPins] = useState<Record<MapViewId, MapPin[]>>({
@@ -400,11 +438,12 @@ export default function OrangeCountyJobMap({
         .then((response) => {
           if (cancelled) return;
           const rows = Array.isArray(response.data?.vehicles) ? response.data.vehicles : [];
-          setVans(
-            rows.filter(
-              (row: VanFix) => Number.isFinite(row.latitude) && Number.isFinite(row.longitude),
-            ),
-          );
+          setVans((current) => {
+            const previous = new Map(current.map((van) => [van.deviceId, van]));
+            return rows
+              .filter((row: VanFix) => Number.isFinite(row.latitude) && Number.isFinite(row.longitude))
+              .map((row: VanFix) => chooseDisplayedVan(previous.get(row.deviceId), row));
+          });
         })
         .catch(() => {
           /* keep the last van if a refresh fails */
@@ -538,7 +577,7 @@ export default function OrangeCountyJobMap({
       fitPins(
         ctx.map,
         visiblePins,
-        vansRef.current.filter((van) => vanIsOnline(van.timestamp, Date.now())),
+        vansRef.current.filter((van) => vanIsOnline(van, Date.now())),
       );
       markerByIdRef.current.forEach(({ marker, pin }) => {
         marker.setIcon(pinIcon(pin, false));
@@ -552,7 +591,7 @@ export default function OrangeCountyJobMap({
     if (!vanLayerRef.current) vanLayerRef.current = L.layerGroup().addTo(ctx.map);
     const seen = new Set<string>();
     vans.forEach((van) => {
-      if (!vanIsOnline(van.timestamp, clock)) return;
+      if (!vanIsOnline(van, clock)) return;
       seen.add(van.deviceId);
       let marker = vanMarkersRef.current.get(van.deviceId);
       if (!marker) {
@@ -567,6 +606,23 @@ export default function OrangeCountyJobMap({
         marker.setLatLng([van.latitude, van.longitude]);
         marker.setIcon(vanIcon());
       }
+      const trail = (van.trail || []).filter(
+        (point) => Number.isFinite(point.latitude) && Number.isFinite(point.longitude),
+      );
+      let line = vanTrailsRef.current.get(van.deviceId);
+      if (trail.length >= 2) {
+        const latlngs = trail.map((point) => [point.latitude, point.longitude] as L.LatLngExpression);
+        if (!line) {
+          line = L.polyline(latlngs, { color: '#f8fafc', weight: 3, opacity: 0.85 });
+          line.addTo(vanLayerRef.current as L.LayerGroup);
+          vanTrailsRef.current.set(van.deviceId, line);
+        } else {
+          line.setLatLngs(latlngs);
+        }
+      } else if (line) {
+        line.remove();
+        vanTrailsRef.current.delete(van.deviceId);
+      }
       marker.unbindTooltip();
       marker.bindTooltip(escapeHtml(vanLabel(van)), {
         direction: 'top',
@@ -580,8 +636,13 @@ export default function OrangeCountyJobMap({
       if (seen.has(id)) return;
       marker.remove();
       vanMarkersRef.current.delete(id);
+      const line = vanTrailsRef.current.get(id);
+      if (line) {
+        line.remove();
+        vanTrailsRef.current.delete(id);
+      }
     });
-    const online = vans.filter((van) => vanIsOnline(van.timestamp, clock));
+    const online = vans.filter((van) => vanIsOnline(van, clock));
     if (!didFitVan.current && online.length) {
       didFitVan.current = true;
       fitPins(ctx.map, visiblePins, online);
@@ -635,8 +696,12 @@ export default function OrangeCountyJobMap({
 
   const fieldSx = { minWidth: { xs: '100%', sm: 140 }, flex: { sm: '0 0 auto' } };
   const liveVan = [...vans]
-    .filter((van) => vanIsOnline(van.timestamp, clock))
-    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))[0];
+    .filter((van) => vanIsOnline(van, clock))
+    .sort((a, b) => {
+      const delta = Date.parse(b.timestamp) - Date.parse(a.timestamp);
+      if (delta) return delta;
+      return String(b.readingId || '').localeCompare(String(a.readingId || ''));
+    })[0];
   const readout = fullScreen ? liveVan : null;
   const readoutEngine = readout ? engineLines(readout) : [];
 
@@ -897,11 +962,19 @@ export default function OrangeCountyJobMap({
               {readout.satellites == null ? '--' : `${readout.satellites} sats`}
             </Typography>
             <Typography sx={{ display: 'block', mt: 0.5, fontSize: 24, lineHeight: 1.3 }}>
-              {formatUtcClock(readout.timestamp)}
-              {vanAgeSeconds(readout.timestamp, clock) == null
-                ? ''
-                : ` · ${vanAgeSeconds(readout.timestamp, clock)}s ago`}
+              GPS location as of {formatUtcClock(readout.timestamp)}
+              {formatAge(vanAgeSeconds(readout.timestamp, clock))
+                ? ` · ${formatAge(vanAgeSeconds(readout.timestamp, clock))}`
+                : ''}
             </Typography>
+            {readout.receivedAt ? (
+              <Typography sx={{ display: 'block', mt: 0.5, fontSize: 24, lineHeight: 1.3 }}>
+                Last contact {formatUtcClock(readout.receivedAt)}
+                {formatAge(vanAgeSeconds(readout.receivedAt, clock))
+                  ? ` · ${formatAge(vanAgeSeconds(readout.receivedAt, clock))}`
+                  : ''}
+              </Typography>
+            ) : null}
             {readoutEngine.map((line) => (
               <Typography key={line} sx={{ mt: 0.5, fontSize: 28, lineHeight: 1.3 }}>
                 {line}
@@ -916,7 +989,7 @@ export default function OrangeCountyJobMap({
             sx={{
               position: 'absolute',
               left: 16,
-              bottom: readout ? 236 + readoutEngine.length * 44 : 16,
+              bottom: readout ? 236 + (readout.receivedAt ? 36 : 0) + readoutEngine.length * 44 : 16,
               maxWidth: 360,
               zIndex: 500,
               textShadow: '0 1px 4px rgba(0,0,0,0.7)',

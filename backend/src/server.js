@@ -15,6 +15,7 @@ const { initializeSocketServer } = require('./services/socketServer');
 const { startDailyPlaidRefreshJob } = require('./controllers/plaidController');
 const { startSmsScheduler } = require('./controllers/twilioController');
 const { startOutlookInboxSyncJob } = require('./controllers/outlookController');
+const { ensureKioskPunchIndexes } = require('./services/kioskPunchStore');
 
 function isLikelyObjectId(value) {
   if (!value || typeof value !== 'string') return false;
@@ -335,6 +336,9 @@ mongoose.connect(process.env.MONGODB_URI, {
 })
   .then(() => {
     console.log('Yaas! MongoDB connected');
+    ensureKioskPunchIndexes().catch((error) => {
+      console.error('Failed to ensure kiosk punch indexes:', error.message);
+    });
     startDailyPlaidRefreshJob();
     startSmsScheduler({ io });
     startOutlookInboxSyncJob();

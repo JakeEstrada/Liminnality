@@ -112,6 +112,14 @@ test('a body without a reading id stays compatible', () => {
   assert.equal(parsed.sample.readingId, null);
   assert.equal(readingStorageKey(parsed.sample), `legacy-${parsed.sample.recordedAt.getTime()}`);
   assert.equal(parseTelemetry({ ...sample, reading_id: 'bad id' }).error, 'reading_id is not valid');
+  const once = applyTelemetry({ history: [], position: null }, parsed.sample, new Date('2026-12-02T20:49:38Z'));
+  const twice = applyTelemetry(once, parsed.sample, new Date('2026-12-02T20:49:40Z'));
+  assert.equal(twice.duplicate, true);
+  assert.equal(twice.history.length, 1);
+  const moved = parseTelemetry({ ...sample, timestamp: '2026-12-02T20:49:52Z' });
+  const third = applyTelemetry(twice, moved.sample, new Date('2026-12-02T20:49:53Z'));
+  assert.equal(third.history.length, 2);
+  assert.equal(third.position.latitude, sample.latitude);
 });
 
 test('fixes at 10:00, 10:02, then 10:01 keep history and the newer pin', () => {

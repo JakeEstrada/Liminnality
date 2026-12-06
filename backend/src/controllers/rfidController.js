@@ -2,6 +2,7 @@ const RfidTag = require('../models/RfidTag');
 const RfidPin = require('../models/RfidPin');
 const RfidPhone = require('../models/RfidPhone');
 const RfidScan = require('../models/RfidScan');
+const RfidPunchEvent = require('../models/RfidPunchEvent');
 const RfidEmployeeProfile = require('../models/RfidEmployeeProfile');
 const RfidTimesheetWeek = require('../models/RfidTimesheetWeek');
 const {
@@ -20,6 +21,8 @@ const { computeWeekTotalHours, getPayPeriodForDate, getTodayPayPeriodDay, saniti
 const { parseSmsShopText, choosePunchInstant } = require('../utils/smsShopText');
 const { shouldStoreHourlyRate } = require('../utils/hourlyRate');
 const { preferredShopTenantId, pickPreferredTenantId } = require('../utils/shopTenant');
+const { validateKioskEvent } = require('../services/kioskPunch');
+const { buildKioskDirectory, commitKioskPunch } = require('../services/kioskPunchStore');
 
 function normalizeUid(raw) {
   const s = String(raw || '').trim();
@@ -85,8 +88,163 @@ function cleanRosterName(raw) {
   return String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 80);
 }
 
+async function resolveKioskEmployee(body) {
+  const uid = normalizeUid(body?.uid);
+  const employeeKey = normalizeEmployeeKey(body?.employeeKey);
+  if (uid) {
+    const tag = await RfidTag.findOne({ uid, isActive: { $ne: false } });
+    if (!tag) {
+      return {
+        rejection: 'This badge is not registered for an employee.',
+        uid,
+        employeeKey: employeeKey || `uid:${uid}`,
+        displayName: `Unknown tag (${uid})`,
+      };
+    }
+    const displayName = String(tag.displayName || '').trim();
+    return {
+      uid,
+      employeeKey: normalizeEmployeeKey(displayName),
+      displayName,
+    };
+  }
+
+  if (!employeeKey) {
+    return { error: 'uid or employeeKey is required' };
+  }
+
+  const [pins, tags] = await Promise.all([
+    RfidPin.find({ isActive: { $ne: false } }).select('displayName').lean(),
+    RfidTag.find({ isActive: { $ne: false } }).select('displayName').lean(),
+  ]);
+  const pinEntry = pins.find((row) => normalizeEmployeeKey(row.displayName) === employeeKey);
+  const tagEntry = tags.find((row) => normalizeEmployeeKey(row.displayName) === employeeKey);
+  const displayName = String(pinEntry?.displayName || tagEntry?.displayName || '').trim();
+  if (!displayName) {
+    return {
+      rejection: 'This employee is not authorized on the kiosk.',
+      uid: '',
+      employeeKey,
+      displayName: String(body?.displayName || '').trim() || employeeKey,
+    };
+  }
+  return { uid: '', employeeKey, displayName };
+}
+
+async function recordKioskPunch(req, res) {
+  const validationError = validateKioskEvent(req.body || {});
+  if (validationError) {
+    return res.status(400).json({ error: validationError, confirmed: false });
+  }
+
+  const resolved = await resolveKioskEmployee(req.body || {});
+  if (resolved.error) {
+    return res.status(400).json({ error: resolved.error, confirmed: false });
+  }
+
+  const actionRaw = req.body?.action;
+  const action = actionRaw == null || actionRaw === '' ? '' : String(actionRaw).trim();
+  const input = {
+    eventId: String(req.body.eventId).trim(),
+    kioskId: String(req.body.kioskId).trim(),
+    deviceLabel: String(req.body.deviceLabel || req.body.device || '').trim(),
+    employeeKey: resolved.employeeKey,
+    displayName: resolved.displayName,
+    uid: resolved.uid || '',
+    capturedAt: String(req.body.capturedAt).trim(),
+    captureSeq: Number(req.body.captureSeq),
+    action,
+    source: String(req.body.source || 'kiosk').trim() || 'kiosk',
+    rejection: resolved.rejection || '',
+  };
+
+  const result = await commitKioskPunch(input);
+  if (result.outcome === 'applied' && result.scanId) {
+    const scan = await RfidScan.findById(result.scanId);
+    if (scan) {
+      const scanDoc = scan.toObject();
+      publishRfidScanCreated(req.app.get('io'), scanDoc, {
+        knownTag: Boolean(resolved.uid),
+        knownPin: !resolved.uid,
+        sourceSocketId: req.headers['x-socket-id'] || null,
+      });
+    }
+  }
+
+  const status = result.outcome === 'applied' && !result.duplicate ? 201 : 200;
+  const payload = { ...result };
+  if (result.outcome === 'applied') {
+    let weekHours = null;
+    try {
+      weekHours = await computeWeekTotalHours(result.displayName);
+    } catch (weekErr) {
+      console.error('computeWeekTotalHours error:', weekErr?.message || weekErr);
+    }
+    payload.scan = {
+      _id: result.scanId,
+      uid: resolved.uid || undefined,
+      displayName: result.displayName,
+      scannedAt: result.capturedAt,
+      receivedAt: result.receivedAt,
+      eventId: result.eventId,
+      knownTag: Boolean(resolved.uid),
+      knownPin: !resolved.uid,
+      weekTotalHours: weekHours?.weekTotalHours ?? null,
+      weekDays: weekHours?.weekDays ?? null,
+      payPeriodId: weekHours?.periodId ?? null,
+    };
+  }
+  return res.status(status).json(payload);
+}
+
+async function getKioskDirectory(_req, res) {
+  try {
+    const directory = await buildKioskDirectory();
+    return res.json(directory);
+  } catch (error) {
+    console.error('getKioskDirectory error:', error?.message || error);
+    return res.status(500).json({ error: error.message || 'Failed to load kiosk directory' });
+  }
+}
+
+async function listPunchReview(_req, res) {
+  try {
+  const events = await RfidPunchEvent.find({
+    outcome: { $in: ['needs_review', 'rejected'] },
+  })
+    .sort({ capturedAt: 1 })
+    .limit(200)
+    .lean();
+
+  const rows = events.map((event) => ({
+    eventId: event.eventId,
+    kioskId: event.kioskId,
+    deviceLabel: event.deviceLabel || '',
+    displayName: event.displayName,
+    employeeKey: event.employeeKey,
+    capturedAt: event.capturedAtText || event.capturedAt,
+    receivedAt: event.receivedAt,
+    outcome: event.outcome,
+    reason: event.reason || event.result?.reason || '',
+    captureSeq: event.captureSeq || 0,
+  }));
+
+  return res.json({
+    attentionCount: rows.length,
+    oldestAttentionAt: rows[0]?.capturedAt || null,
+    events: rows,
+  });
+  } catch (error) {
+    console.error('listPunchReview error:', error?.message || error);
+    return res.status(500).json({ error: error.message || 'Failed to load punch review' });
+  }
+}
+
 async function recordScan(req, res) {
   try {
+    if (String(req.body?.eventId || '').trim()) {
+      return await recordKioskPunch(req, res);
+    }
     const pin = normalizePin(req.body?.pin);
     const uid = normalizeUid(req.body?.uid);
 
@@ -808,6 +966,8 @@ async function upsertTimesheetWeek(req, res) {
 
 module.exports = {
   recordScan,
+  getKioskDirectory,
+  listPunchReview,
   listScans,
   listTags,
   listPins,

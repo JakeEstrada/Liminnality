@@ -527,6 +527,32 @@ async function computeWeekTotalHours(displayName, options = {}) {
   };
 }
 
+function shopDayWindow(date) {
+  const at = date instanceof Date ? date : new Date(date);
+  const start = shopStartOfDay(at);
+  return { start, end: new Date(start.getTime() + 86400000) };
+}
+
+function shopDayName(date, employeeKey = '') {
+  const at = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(at.getTime())) return null;
+  const period = getPayPeriodForDate(at, employeeKey);
+  return getTodayPayPeriodDay(period, at);
+}
+
+/** Payroll in/out tokens for a set of punch instants, using the same burst rules as the timesheet. */
+function clockTokensForInstants(instants) {
+  const entries = [];
+  for (const value of instants || []) {
+    const at = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(at.getTime())) continue;
+    entries.push({ at, direction: '' });
+  }
+  entries.sort((a, b) => a.at.getTime() - b.at.getTime());
+  const clock = clockFromScanEntries(dedupeScanEntries(entries));
+  return { in: clock.in, out: clock.out };
+}
+
 module.exports = {
   computeWeekTotalHours,
   getPayPeriodForDate,
@@ -534,4 +560,8 @@ module.exports = {
   sanitizeManualByDay,
   shopDateTime,
   shopStartOfDay,
+  shopDayWindow,
+  shopDayName,
+  clockTokensForInstants,
+  normalizeEmployeeKey,
 };

@@ -62,11 +62,37 @@ const rfidScanSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    /** When the server accepted the punch. scannedAt stays the original capture time. */
+    receivedAt: {
+      type: Date,
+      default: null,
+    },
+    eventId: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    kioskId: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    captureSeq: {
+      type: Number,
+      default: 0,
+    },
   },
   { timestamps: true }
 );
 
 rfidScanSchema.plugin(tenantScopePlugin);
 rfidScanSchema.index({ tenantId: 1, scannedAt: -1 });
+rfidScanSchema.index(
+  { tenantId: 1, kioskId: 1, eventId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { eventId: { $gt: '' } },
+  },
+);
 
 module.exports = mongoose.model('RfidScan', rfidScanSchema);

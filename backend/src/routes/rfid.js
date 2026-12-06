@@ -3,6 +3,8 @@ const { requireAuth } = require('../middleware/auth');
 const { requireRfidDeviceOrAuth } = require('../middleware/rfidDeviceAuth');
 const {
   recordScan,
+  getKioskDirectory,
+  listPunchReview,
   listScans,
   listTags,
   listPins,
@@ -26,8 +28,10 @@ const router = express.Router();
 /** Pi / device posts scans here */
 router.post('/scans', requireRfidDeviceOrAuth, recordScan);
 router.get('/kiosk/week-summary', requireRfidDeviceOrAuth, getKioskWeekSummary);
+router.get('/kiosk/directory', requireRfidDeviceOrAuth, getKioskDirectory);
 
 router.use(requireAuth);
+router.get('/kiosk/punch-review', listPunchReview);
 router.get('/scans', listScans);
 router.get('/tags', listTags);
 router.get('/pins', listPins);
