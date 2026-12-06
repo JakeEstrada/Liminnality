@@ -49,6 +49,27 @@ function preserveNestedRefs(existing: JobLike, incoming: JobLike): JobLike {
   return next;
 }
 
+function stageRevision(job: JobLike): number | null {
+  if (job?.stageVersion === undefined || job?.stageVersion === null || job.stageVersion === '') return null;
+  const n = Number(job.stageVersion);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** A delayed socket payload must not move a job back to an older stage. */
+export function keepNewerStage<T extends JobLike>(existing: T, merged: T, incoming: T): T {
+  const incomingVersion = stageRevision(incoming);
+  const existingVersion = stageRevision(existing);
+  const incomingIsOlder =
+    (incomingVersion == null && existingVersion != null) ||
+    (incomingVersion != null && existingVersion != null && incomingVersion < existingVersion);
+  if (!incomingIsOlder) return merged;
+  return {
+    ...merged,
+    stage: existing.stage,
+    stageVersion: existing.stageVersion,
+  };
+}
+
 export function applyJobRealtimeToList<T extends JobLike>(
   prev: T[],
   payload: JobRealtimePayload | null | undefined,
@@ -71,6 +92,7 @@ export function applyJobRealtimeToList<T extends JobLike>(
   }
 
   const next = [...prev];
-  next[idx] = preserveNestedRefs(next[idx], incoming) as T;
+  const merged = preserveNestedRefs(next[idx], incoming) as T;
+  next[idx] = keepNewerStage(next[idx], merged, incoming);
   return next;
 }

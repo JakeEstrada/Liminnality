@@ -75,6 +75,7 @@ function JobCard(props: Record<string, unknown>) {
     e.dataTransfer.setData('application/json', JSON.stringify({
       jobId: job._id,
       currentStage: job.stage,
+      stageVersion: job.stageVersion ?? 0,
     }));
     // Add a visual effect
     e.dataTransfer.setDragImage(e.currentTarget, 0, 0);

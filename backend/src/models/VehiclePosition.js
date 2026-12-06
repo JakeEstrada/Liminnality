@@ -38,6 +38,10 @@ const vehiclePositionSchema = new mongoose.Schema(
     fuelRateLph: { type: Number, default: null },
     batteryV: { type: Number, default: null },
     troubleCodes: { type: String, default: null },
+    readingId: { type: String, default: null },
+    capturedAt: { type: Date, default: null },
+    receivedAt: { type: Date, default: null },
+    lastContactAt: { type: Date, default: null },
     recordedAt: {
       type: Date,
       required: true,

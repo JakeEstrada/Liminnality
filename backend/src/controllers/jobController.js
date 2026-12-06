@@ -24,6 +24,7 @@ const { syncJobGeo, parseManualGeo, manualGeoPayload } = require('../services/ge
 const { looksLikeWorksheetNote } = require('../utils/jobSimilarity');
 const { scheduleJobFingerprint, removeJobFingerprint } = require('../services/jobFingerprint');
 const { removeJobMemory } = require('../services/jobMemory');
+const { commitStageChange, parseExpectedStageVersion } = require('../services/stageChange');
 
 /** Jobs manually restored from archive are exempt from auto-dead-estimate for this many days */
 const RESTORE_FROM_ARCHIVE_GRACE_DAYS = 30;
@@ -275,7 +276,7 @@ function trackChanges(oldData, newData, prefix = '') {
 // Update job
 async function updateJob(req, res) {
   try {
-    const job = await Job.findById(req.params.id);
+    let job = await Job.findById(req.params.id);
     
     if (!job) {
       return res.status(404).json({ error: 'Job not found' });
@@ -403,6 +404,52 @@ async function updateJob(req, res) {
     } else {
       delete jobUpdateData.geo;
     }
+
+    // A stage change has to name the version the user decided from. A form that still
+    // carries the old stage, but no version, is saving something else and must not
+    // move the stage back.
+    let stageCommitted = false;
+    if (Object.prototype.hasOwnProperty.call(jobUpdateData, 'stage')) {
+      const nextStage = jobUpdateData.stage;
+      if (nextStage && nextStage !== oldStage) {
+        const parsed = parseExpectedStageVersion(jobUpdateData.expectedStageVersion);
+        if (parsed.invalid) {
+          return res.status(400).json({ error: 'expectedStageVersion must be a whole number' });
+        }
+        if (!parsed.missing) {
+          const extraSet = {};
+          if (nextStage !== 'FINAL_PAYMENT_CLOSED') {
+            extraSet.isCompletedClosedOut = false;
+            extraSet.completedClosedOutAt = null;
+            extraSet.completedClosedOutBy = null;
+          }
+          const committed = await commitStageChange({
+            jobId: job._id,
+            toStage: nextStage,
+            expectedStageVersion: parsed.value,
+            extraSet,
+          });
+          if (!committed.ok) {
+            return res.status(committed.status).json(committed.body);
+          }
+          job = committed.job;
+          stageCommitted = true;
+          await Activity.create({
+            type: 'stage_change',
+            jobId: job._id,
+            customerId: job.customerId,
+            fromStage: oldStage,
+            toStage: nextStage,
+            note: `Stage changed from ${oldStage} to ${nextStage}`,
+            createdBy: createdBy || job.createdBy,
+          });
+        }
+      }
+      delete jobUpdateData.stage;
+    }
+    delete jobUpdateData.expectedStageVersion;
+    delete jobUpdateData.stageVersion;
+
     Object.assign(job, jobUpdateData);
     if (
       Object.prototype.hasOwnProperty.call(jobUpdateData, 'stage') &&
@@ -510,8 +557,8 @@ async function updateJob(req, res) {
       { ...job.toObject(), notes: undefined }
     );
     
-    // Log stage changes separately (if stage changed)
-    if (oldStage !== job.stage) {
+    // Log stage changes separately (if stage changed). A committed stage was already logged.
+    if (!stageCommitted && oldStage !== job.stage) {
       await Activity.create({
         type: 'stage_change',
         jobId: job._id,
@@ -739,9 +786,9 @@ async function addJobInvoice(req, res) {
 // Move job to different stage
 async function moveJobStage(req, res) {
   try {
-    const { toStage, note } = req.body;
+    const { toStage, note, expectedStageVersion } = req.body;
     
-    const job = await Job.findById(req.params.id);
+    let job = await Job.findById(req.params.id);
     
     if (!job) {
       return res.status(404).json({ error: 'Job not found' });
@@ -752,15 +799,26 @@ async function moveJobStage(req, res) {
     if (fromStage === toStage) {
       return res.status(400).json({ error: 'Job is already in this stage' });
     }
-    
-    job.stage = toStage;
+
+    const extraSet = {};
     if (toStage !== 'FINAL_PAYMENT_CLOSED') {
-      job.isCompletedClosedOut = false;
-      job.completedClosedOutAt = null;
-      job.completedClosedOutBy = null;
+      extraSet.isCompletedClosedOut = false;
+      extraSet.completedClosedOutAt = null;
+      extraSet.completedClosedOutBy = null;
     }
+
+    const committed = await commitStageChange({
+      jobId: job._id,
+      toStage,
+      expectedStageVersion,
+      extraSet,
+    });
+    if (!committed.ok) {
+      return res.status(committed.status).json(committed.body);
+    }
+    job = committed.job;
     
-    // ALWAYS log stage changes
+    // ALWAYS log stage changes, and only after the stage write wins
     const User = require('../models/User');
     const { STAGE_LABELS } = require('../utils/stageConfig');
     let createdBy = req.user?._id || job.createdBy;
@@ -1122,25 +1180,33 @@ async function autoMoveDeadEstimates(req, res) {
     
     for (const job of jobsToMoveToSent) {
       try {
-        job.stage = 'ESTIMATE_SENT';
+        const committed = await commitStageChange({
+          jobId: job._id,
+          toStage: 'ESTIMATE_SENT',
+          expectedStageVersion: job.stageVersion ?? 0,
+        });
+        if (!committed.ok) {
+          errors.push({ jobId: job._id, error: committed.body?.error || 'Stage was already changed' });
+          continue;
+        }
+        const moved = committed.job;
         const sentAt = new Date();
-        const estimateDoc = await Estimate.findOne({ jobId: job._id }).sort({ createdAt: -1 });
+        const estimateDoc = await Estimate.findOne({ jobId: moved._id }).sort({ createdAt: -1 });
         if (estimateDoc) {
           estimateDoc.status = 'sent';
           estimateDoc.sentAt = estimateDoc.sentAt || sentAt;
-          estimateDoc.updatedBy = job.createdBy || estimateDoc.updatedBy;
+          estimateDoc.updatedBy = moved.createdBy || estimateDoc.updatedBy;
           await estimateDoc.save();
         } else {
           warnLegacyEstimateUsage('autoMoveDeadEstimates missing estimate doc for ESTIMATE_IN_PROGRESS job', {
-            jobId: String(job._id),
+            jobId: String(moved._id),
           });
         }
-        await job.save();
         
         // Add stage change note
         const User = require('../models/User');
         const { STAGE_LABELS } = require('../utils/stageConfig');
-        let createdBy = job.createdBy;
+        let createdBy = moved.createdBy;
         if (!createdBy) {
           const defaultUser = await User.findOne({ isActive: true });
           if (defaultUser) {
@@ -1149,31 +1215,31 @@ async function autoMoveDeadEstimates(req, res) {
         }
         
         if (createdBy) {
-          job.notes.push({
+          moved.notes.push({
             content: `Stage changed: ${STAGE_LABELS.ESTIMATE_IN_PROGRESS} → ${STAGE_LABELS.ESTIMATE_SENT} (auto-moved after 5 days)`,
             createdBy: createdBy,
             isStageChange: true
           });
-          await job.save();
+          await moved.save();
           
           // Log activity
           try {
             await Activity.create({
               type: 'stage_change',
-              jobId: job._id,
-              customerId: job.customerId,
+              jobId: moved._id,
+              customerId: moved.customerId,
               fromStage: 'ESTIMATE_IN_PROGRESS',
               toStage: 'ESTIMATE_SENT',
               note: `Auto-moved to ESTIMATE_SENT after 5 days`,
               createdBy: createdBy
             });
           } catch (activityError) {
-            console.error(`Error creating activity for job ${job._id}:`, activityError.message);
+            console.error(`Error creating activity for job ${moved._id}:`, activityError.message);
           }
         }
         
-        movedToSent.push(job._id);
-        await emitJobUpdated(req, job);
+        movedToSent.push(moved._id);
+        await emitJobUpdated(req, moved);
       } catch (jobError) {
         console.error(`Error moving job ${job._id} to ESTIMATE_SENT:`, jobError.message);
         errors.push({ jobId: job._id, error: jobError.message });
@@ -1444,7 +1510,7 @@ async function archiveJob(req, res) {
 async function unarchiveJob(req, res) {
   try {
     const User = require('../models/User');
-    const job = await Job.findById(req.params.id);
+    let job = await Job.findById(req.params.id);
     
     if (!job) {
       return res.status(404).json({ error: 'Job not found' });
@@ -1473,14 +1539,39 @@ async function unarchiveJob(req, res) {
     const wasClosed =
       job.stage === 'FINAL_PAYMENT_CLOSED' || Boolean(job.isCompletedClosedOut);
 
-    // Restoring always returns the job to the working pipeline, including when it
-    // had been filed under Completed Jobs.
-    job.isCompletedClosedOut = false;
-    job.completedClosedOutAt = null;
-    job.completedClosedOutBy = null;
-
-    job.restoredFromArchiveAt = unarchiveDate;
-    job.stage = wasClosed ? 'INSTALLED' : normalizeStageForPipelineRestore(job.stage);
+    const previousStage = job.stage;
+    const nextStage = wasClosed ? 'INSTALLED' : normalizeStageForPipelineRestore(previousStage);
+    if (nextStage !== previousStage) {
+      const committed = await commitStageChange({
+        jobId: job._id,
+        toStage: nextStage,
+        expectedStageVersion: job.stageVersion ?? 0,
+        extraSet: {
+          isArchived: false,
+          isDeadEstimate: false,
+          isCompletedClosedOut: false,
+          completedClosedOutAt: null,
+          completedClosedOutBy: null,
+          restoredFromArchiveAt: unarchiveDate,
+        },
+        extraUnset: {
+          archivedAt: '',
+          archivedBy: '',
+          movedToDeadEstimateAt: '',
+        },
+      });
+      if (!committed.ok) {
+        return res.status(committed.status).json(committed.body);
+      }
+      job = committed.job;
+    } else {
+      // Restoring always returns the job to the working pipeline, including when it
+      // had been filed under Completed Jobs.
+      job.isCompletedClosedOut = false;
+      job.completedClosedOutAt = null;
+      job.completedClosedOutBy = null;
+      job.restoredFromArchiveAt = unarchiveDate;
+    }
     
     // Handle createdBy for note and activity
     let createdBy = req.user?._id || job.createdBy;
@@ -1636,7 +1727,7 @@ async function reopenFromCompleted(req, res) {
       return res.status(400).json({ error: 'Invalid job id' });
     }
 
-    const job = await Job.findById(id);
+    let job = await Job.findById(id);
 
     if (!job) {
       return res.status(404).json({ error: 'Job not found' });
@@ -1652,14 +1743,25 @@ async function reopenFromCompleted(req, res) {
 
     const reopenDate = new Date();
     const previousStage = job.stage;
-    job.stage = 'INSTALLED';
-    job.isCompletedClosedOut = false;
-    job.completedClosedOutAt = null;
-    job.completedClosedOutBy = null;
-    // Completed list can include jobs that were also archived; clear archive so the job shows on the pipeline.
-    job.isArchived = false;
-    job.archivedAt = undefined;
-    job.archivedBy = undefined;
+    const committed = await commitStageChange({
+      jobId: job._id,
+      toStage: 'INSTALLED',
+      expectedStageVersion: job.stageVersion ?? 0,
+      extraSet: {
+        isCompletedClosedOut: false,
+        completedClosedOutAt: null,
+        completedClosedOutBy: null,
+        isArchived: false,
+      },
+      extraUnset: {
+        archivedAt: '',
+        archivedBy: '',
+      },
+    });
+    if (!committed.ok) {
+      return res.status(committed.status).json(committed.body);
+    }
+    job = committed.job;
 
     let createdBy = req.user?._id || job.createdBy;
     if (!createdBy) {

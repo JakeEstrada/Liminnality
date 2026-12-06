@@ -1,6 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseTelemetry, vehicleLabel, isVehicleOnline } = require('../src/utils/vehicleTelemetry');
+const {
+  parseTelemetry,
+  vehicleLabel,
+  isVehicleOnline,
+  readingStorageKey,
+  applyTelemetry,
+  presentVehicle,
+} = require('../src/utils/vehicleTelemetry');
 
 const sample = {
   device_id: 'sprinter-01',
@@ -87,4 +94,134 @@ test('a fix older than a minute is offline', () => {
   assert.equal(isVehicleOnline('2026-12-02T20:59:10Z', now), true);
   assert.equal(isVehicleOnline('2026-12-02T20:58:59Z', now), false);
   assert.equal(isVehicleOnline('not-a-time', now), false);
+});
+
+function fixAt(timestamp, readingId, latitude) {
+  const parsed = parseTelemetry({
+    ...sample,
+    timestamp,
+    latitude,
+    reading_id: readingId,
+  });
+  assert.equal(parsed.error, undefined);
+  return parsed.sample;
+}
+
+test('a body without a reading id stays compatible', () => {
+  const parsed = parseTelemetry(sample);
+  assert.equal(parsed.sample.readingId, null);
+  assert.equal(readingStorageKey(parsed.sample), `legacy-${parsed.sample.recordedAt.getTime()}`);
+  assert.equal(parseTelemetry({ ...sample, reading_id: 'bad id' }).error, 'reading_id is not valid');
+});
+
+test('fixes at 10:00, 10:02, then 10:01 keep history and the newer pin', () => {
+  let state = { history: [], position: null };
+  const received = [
+    new Date('2026-12-05T18:00:05Z'),
+    new Date('2026-12-05T18:02:05Z'),
+    new Date('2026-12-05T18:03:05Z'),
+  ];
+  state = applyTelemetry(state, fixAt('2026-12-05T18:00:00Z', '0000000100000001', 33.1), received[0]);
+  state = applyTelemetry(state, fixAt('2026-12-05T18:02:00Z', '0000000100000003', 33.3), received[1]);
+  state = applyTelemetry(state, fixAt('2026-12-05T18:01:00Z', '0000000100000002', 33.2), received[2]);
+
+  assert.deepEqual(
+    state.history.map((row) => row.capturedAt.toISOString()),
+    ['2026-12-05T18:00:00.000Z', '2026-12-05T18:01:00.000Z', '2026-12-05T18:02:00.000Z']
+  );
+  assert.equal(state.position.capturedAt.toISOString(), '2026-12-05T18:02:00.000Z');
+  assert.equal(state.position.latitude, 33.3);
+  assert.equal(state.position.readingId, '0000000100000003');
+  assert.equal(state.position.lastContactAt.toISOString(), '2026-12-05T18:03:05.000Z');
+  assert.equal(state.position.recordedAt.toISOString(), '2026-12-05T18:02:00.000Z');
+
+  const shown = presentVehicle(state.position, state.history, Date.parse('2026-12-05T18:03:10Z'));
+  assert.equal(new Date(shown.timestamp).toISOString(), '2026-12-05T18:02:00.000Z');
+  assert.equal(shown.latitude, 33.3);
+  assert.equal(shown.ageSeconds, 70);
+  assert.equal(shown.contactAgeSeconds, 5);
+  assert.deepEqual(
+    state.history.map((row) => row.latitude),
+    [33.1, 33.2, 33.3]
+  );
+});
+
+test('a lost response retries the same reading once', () => {
+  const sampleFix = fixAt('2026-12-05T18:00:00Z', '000000010000000a', 33.4);
+  const first = applyTelemetry({ history: [], position: null }, sampleFix, new Date('2026-12-05T18:00:02Z'), {
+    failPosition: true,
+  });
+  assert.equal(first.history.length, 1);
+  assert.equal(first.position, null);
+  assert.equal(first.duplicate, false);
+
+  const retried = applyTelemetry(first, sampleFix, new Date('2026-12-05T18:00:09Z'));
+  assert.equal(retried.duplicate, true);
+  assert.equal(retried.history.length, 1);
+  assert.equal(retried.history[0].readingId, '000000010000000a');
+  assert.equal(retried.history[0].capturedAt.toISOString(), '2026-12-05T18:00:00.000Z');
+  assert.equal(retried.position.latitude, 33.4);
+  assert.equal(retried.position.lastContactAt.toISOString(), '2026-12-05T18:00:09.000Z');
+  assert.equal(retried.position.capturedAt.toISOString(), '2026-12-05T18:00:00.000Z');
+});
+
+test('the same coordinates can be stored again with a new reading id', () => {
+  const parked = { history: [], position: null };
+  const first = applyTelemetry(parked, fixAt('2026-12-05T18:00:00Z', '0000000100000001', 33.5), new Date('2026-12-05T18:00:01Z'));
+  const second = applyTelemetry(first, fixAt('2026-12-05T18:00:15Z', '0000000100000002', 33.5), new Date('2026-12-05T18:00:16Z'));
+  assert.equal(second.history.length, 2);
+  assert.equal(second.history[0].latitude, second.history[1].latitude);
+  assert.equal(second.position.readingId, '0000000100000002');
+});
+
+test('equal capture times keep the greater reading id', () => {
+  let state = { history: [], position: null };
+  state = applyTelemetry(state, fixAt('2026-12-05T18:00:00Z', '0000000100000002', 33.6), new Date('2026-12-05T18:00:01Z'));
+  state = applyTelemetry(state, fixAt('2026-12-05T18:00:00Z', '0000000100000001', 33.7), new Date('2026-12-05T18:00:02Z'));
+  assert.equal(state.history.length, 2);
+  assert.equal(state.position.readingId, '0000000100000002');
+  assert.equal(state.position.latitude, 33.6);
+  assert.equal(state.position.lastContactAt.toISOString(), '2026-12-05T18:00:02.000Z');
+});
+
+test('an older replay does not make the location look fresh', () => {
+  const now = Date.parse('2026-12-05T18:20:00Z');
+  const shown = presentVehicle(
+    {
+      deviceId: 'sprinter-01',
+      latitude: 33.2,
+      longitude: -117.6,
+      readingId: '0000000100000009',
+      capturedAt: new Date('2026-12-05T18:00:00Z'),
+      recordedAt: new Date('2026-12-05T18:00:00Z'),
+      lastContactAt: new Date('2026-12-05T18:19:50Z'),
+    },
+    [
+      { latitude: 33.1, longitude: -117.6, timestamp: '2026-12-05T18:00:00Z', readingId: 'a' },
+      { latitude: 33.1, longitude: -117.6, timestamp: '2026-12-05T18:00:15Z', readingId: 'b' },
+    ],
+    now
+  );
+  assert.ok(shown);
+  assert.equal(shown.ageSeconds, 20 * 60);
+  assert.equal(shown.contactAgeSeconds, 10);
+  assert.equal(shown.trail.length, 2);
+  assert.equal(shown.trail[0].latitude, shown.trail[1].latitude);
+});
+
+test('a quiet van drops off after a minute without contact', () => {
+  const now = Date.parse('2026-12-05T18:20:00Z');
+  const shown = presentVehicle(
+    {
+      deviceId: 'sprinter-01',
+      latitude: 33.2,
+      longitude: -117.6,
+      capturedAt: new Date('2026-12-05T18:00:00Z'),
+      recordedAt: new Date('2026-12-05T18:00:00Z'),
+      lastContactAt: new Date('2026-12-05T18:18:00Z'),
+    },
+    [],
+    now
+  );
+  assert.equal(shown, null);
 });

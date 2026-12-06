@@ -48,6 +48,15 @@ const jobSchema = new mongoose.Schema({
     default: 'APPOINTMENT_SCHEDULED',
     required: true
   },
+  /**
+   * Increments only when the stage changes. Missing on older jobs, which match version 0
+   * on their first stage update. Other edits leave it alone.
+   */
+  stageVersion: {
+    type: Number,
+    default: 0,
+    min: 0,
+  },
   valueEstimated: {
     type: Number,
     default: 0

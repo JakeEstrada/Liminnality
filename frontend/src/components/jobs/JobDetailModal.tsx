@@ -232,6 +232,17 @@ function mergeJobPreservingCustomer(prev, incoming) {
   if (sameCustomer && prevCustomer && typeof prevCustomer === 'object' && !nextIsDetailed) {
     merged.customerId = prevCustomer;
   }
+  const incomingVersion = Number(incoming.stageVersion);
+  const existingVersion = Number(prev.stageVersion);
+  const incomingIsOlder =
+    (incoming.stageVersion == null && prev.stageVersion != null) ||
+    (Number.isFinite(incomingVersion) &&
+      Number.isFinite(existingVersion) &&
+      incomingVersion < existingVersion);
+  if (incomingIsOlder) {
+    merged.stage = prev.stage;
+    merged.stageVersion = prev.stageVersion;
+  }
   return merged;
 }
 

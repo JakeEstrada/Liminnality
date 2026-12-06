@@ -57,7 +57,8 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme as useAppTheme } from '../context/ThemeContext';
 import JobDetailModal from '../components/jobs/JobDetailModal';
 import { useSocketSubscription } from '../hooks/useSocketSubscription';
-import { getConnectedSocketId, getTenantRoom } from '../services/socket';
+import { getConnectedSocketId, getSocket, getTenantRoom } from '../services/socket';
+import { stageConflictMessage } from '../utils/stageConflict';
 import { applyJobRealtimeToList, isActiveCalendarJob } from '../utils/realtimeJobs';
 import { useShopViewSensitive } from '../hooks/useShopViewSensitive';
 import { useFinancialPinLockContext } from '../context/FinancialPinLockContext';
@@ -260,6 +261,11 @@ function EventModal({ open, onClose, selectedDate, job, onSave, onViewJob, insta
   });
   const [availableJobs, setAvailableJobs] = useState([]);
   const [loading, setLoading] = useState(false);
+  const stageVersionAtOpenRef = useRef(0);
+  useEffect(() => {
+    if (!open || !job?._id) return;
+    stageVersionAtOpenRef.current = job.stageVersion ?? 0;
+  }, [open, job?._id]);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [shareSmsRecipient, setShareSmsRecipient] = useState('');
   const [shareMessage, setShareMessage] = useState('');
@@ -1043,6 +1049,7 @@ function EventModal({ open, onClose, selectedDate, job, onSave, onViewJob, insta
                     returnToBench: false,
                   },
                   stage: 'READY_TO_SCHEDULE',
+                  expectedStageVersion: stageVersionAtOpenRef.current,
                   color: DEFAULT_BENCH_JOB_COLOR,
                 });
 
@@ -1058,7 +1065,12 @@ function EventModal({ open, onClose, selectedDate, job, onSave, onViewJob, insta
                 onClose();
               } catch (error) {
                 console.error('Error removing job from calendar:', error);
-                toast.error('Failed to remove job from calendar');
+                const conflict = error?.response?.status === 409 ? error.response.data : null;
+                toast.error(
+                  conflict?.stage
+                    ? stageConflictMessage(conflict.stageLabel || conflict.stage, conflict.changedBy)
+                    : 'Failed to remove job from calendar'
+                );
               } finally {
                 setLoading(false);
               }
@@ -2036,6 +2048,23 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
     }
   }, [fetchJobs]);
   useSocketSubscription(tenantRoom, 'project.updated', handleRealtimeProjectUpdate);
+  useEffect(() => {
+    const socket = getSocket();
+    let sawDisconnect = false;
+    const onDisconnect = () => {
+      sawDisconnect = true;
+    };
+    const onConnect = () => {
+      if (!sawDisconnect) return;
+      fetchJobs({ background: true });
+    };
+    socket.on('disconnect', onDisconnect);
+    socket.on('connect', onConnect);
+    return () => {
+      socket.off('disconnect', onDisconnect);
+      socket.off('connect', onConnect);
+    };
+  }, [fetchJobs]);
   useSocketSubscription(tenantRoom, 'project.created', handleRealtimeProjectUpdate);
   useSocketSubscription(tenantRoom, 'task.updated', handleRealtimeTaskUpdate);
   useSocketSubscription(tenantRoom, 'task.created', handleRealtimeTaskUpdate);
@@ -2206,6 +2235,7 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
             returnToBench: false,
           },
           stage: 'READY_TO_SCHEDULE',
+          expectedStageVersion: job.stageVersion ?? 0,
           color: DEFAULT_BENCH_JOB_COLOR,
         });
 
@@ -2292,7 +2322,12 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
       await fetchJobs();
     } catch (error) {
       console.error('Error removing job from calendar:', error);
-      toast.error('Failed to remove job from calendar');
+      const conflict = error?.response?.status === 409 ? error.response.data : null;
+      toast.error(
+        conflict?.stage
+          ? stageConflictMessage(conflict.stageLabel || conflict.stage, conflict.changedBy)
+          : 'Failed to remove job from calendar'
+      );
     }
   };
 

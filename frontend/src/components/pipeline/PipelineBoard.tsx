@@ -359,7 +359,7 @@ function PipelineBoard({
 
     try {
       const data = JSON.parse(raw);
-      const { jobId, currentStage } = data;
+      const { jobId, currentStage, stageVersion } = data;
 
       if (currentStage === stageId) {
         // Job is already in this stage, do nothing
@@ -367,7 +367,7 @@ function PipelineBoard({
       }
 
       if (onStageChange && jobId) {
-        await onStageChange(jobId, stageId, `Moved via drag and drop`);
+        await onStageChange(jobId, stageId, `Moved via drag and drop`, stageVersion ?? 0);
       }
     } catch (error) {
       console.error('Error handling drop:', error);
@@ -591,7 +591,7 @@ function PipelineBoard({
                 onClick={() => onJobClick && onJobClick(job._id)}
                 onMapErrorClick={onMapErrorClick}
                 onUpdate={(updates) => onJobUpdate(job._id, updates)}
-                onStageChange={(toStage, note) => onStageChange(job._id, toStage, note)}
+                onStageChange={(toStage, note) => onStageChange(job._id, toStage, note, job.stageVersion ?? 0)}
                 onContextMenu={onJobContextMenu}
                 canModify={canModifyPipeline()}
                 narrow={isMobile}

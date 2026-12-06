@@ -50,8 +50,9 @@ import { useSocketSubscription } from '../hooks/useSocketSubscription';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useShopViewSensitive } from '../hooks/useShopViewSensitive';
 import { useFinancialPinLockContext } from '../context/FinancialPinLockContext';
-import { getConnectedSocketId, getTenantRoom } from '../services/socket';
+import { getConnectedSocketId, getSocket, getTenantRoom } from '../services/socket';
 import { applyJobRealtimeToList, isActivePipelineJob } from '../utils/realtimeJobs';
+import { stageConflictMessage } from '../utils/stageConflict';
 import {
   filesFromDrop,
   isExternalFileDrag,
@@ -289,6 +290,23 @@ function PipelinePage({ tvMode = false, externalViewControls = false }) {
   }, []);
   useSocketSubscription(tenantRoom, 'project.updated', handleRealtimeProjectUpdate);
   useSocketSubscription(tenantRoom, 'project.created', handleRealtimeProjectUpdate);
+  useEffect(() => {
+    const socket = getSocket();
+    let sawDisconnect = false;
+    const onDisconnect = () => {
+      sawDisconnect = true;
+    };
+    const onConnect = () => {
+      if (!sawDisconnect) return;
+      fetchJobs({ background: true });
+    };
+    socket.on('disconnect', onDisconnect);
+    socket.on('connect', onConnect);
+    return () => {
+      socket.off('disconnect', onDisconnect);
+      socket.off('connect', onConnect);
+    };
+  }, [fetchJobs]);
   useSocketSubscription(tenantRoom, 'task.updated', handleRealtimeTaskUpdate);
   useSocketSubscription(tenantRoom, 'task.created', handleRealtimeTaskUpdate);
   useSocketSubscription(tenantRoom, 'appointment.changed', handleRealtimeAppointmentChange);
@@ -304,14 +322,24 @@ function PipelinePage({ tvMode = false, externalViewControls = false }) {
     }
   };
 
-  const handleStageChange = async (jobId, toStage, note) => {
-    // POST move-stage logs activity + stage-change note on the server
+  const handleStageChange = async (jobId, toStage, note, expectedStageVersion) => {
+    // POST move-stage logs activity + stage-change note on the server.
+    // The version is the one on the card when the drag or menu started, not a
+    // newer socket update that arrived while that move was still pending.
     const previousJobs = jobs;
+    const decidedVersion =
+      expectedStageVersion === undefined || expectedStageVersion === null
+        ? (previousJobs.find((job) => String(job?._id) === String(jobId))?.stageVersion ?? 0)
+        : expectedStageVersion;
     setJobs((prev) =>
       prev.map((job) => (String(job?._id) === String(jobId) ? { ...job, stage: toStage } : job))
     );
     try {
-      const response = await axios.post(`${API_URL}/jobs/${jobId}/move-stage`, { toStage, note });
+      const response = await axios.post(`${API_URL}/jobs/${jobId}/move-stage`, {
+        toStage,
+        note,
+        expectedStageVersion: decidedVersion,
+      });
       const updated = response?.data;
       if (updated?._id) {
         setJobs((prev) =>
@@ -341,9 +369,25 @@ function PipelinePage({ tvMode = false, externalViewControls = false }) {
         }
       }
     } catch (error) {
+      const conflict = error?.response?.status === 409 ? error.response.data : null;
+      if (conflict?.stage) {
+        setJobs(
+          previousJobs.map((job) =>
+            String(job?._id) === String(jobId)
+              ? {
+                  ...job,
+                  stage: conflict.stage,
+                  stageVersion: conflict.stageVersion ?? job.stageVersion ?? 0,
+                }
+              : job
+          )
+        );
+        toast.error(stageConflictMessage(conflict.stageLabel || conflict.stage, conflict.changedBy));
+        return;
+      }
       setJobs(previousJobs);
       console.error('Error moving job:', error);
-      toast.error('Failed to move job');
+      toast.error(error?.response?.data?.error || 'Failed to move job');
     }
   };
 
