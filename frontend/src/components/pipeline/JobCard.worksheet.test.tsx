@@ -30,4 +30,18 @@ describe('JobCard worksheet note', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Install maple rail');
     expect(screen.getByRole('tooltip')).toHaveTextContent('Post To Post');
   });
+
+  it('shows floor plans and takeoff as T or F between the description and the payment squares', () => {
+    renderCard({
+      title: 'Pamplona',
+      description: 'C.H Anderson',
+      floorPlansComplete: true,
+      takeoffComplete: false,
+      valueContracted: 1000,
+    });
+    const description = screen.getByText('C.H Anderson');
+    const paperwork = screen.getByLabelText('Floor plans complete, takeoff not complete');
+    expect(paperwork).toHaveTextContent('T/F');
+    expect(description.compareDocumentPosition(paperwork) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });

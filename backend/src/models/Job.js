@@ -174,6 +174,16 @@ const jobSchema = new mongoose.Schema({
     depositReceivedAt: Date
   },
   
+  /** Paperwork that has to go out before the job can move on. Missing means not complete. */
+  floorPlansComplete: {
+    type: Boolean,
+    default: false,
+  },
+  takeoffComplete: {
+    type: Boolean,
+    default: false,
+  },
+
   // Takeoff/job prep details
   takeoff: {
     completedAt: Date,

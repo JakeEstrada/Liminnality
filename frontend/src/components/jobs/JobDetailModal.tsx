@@ -24,7 +24,9 @@ import {
   MenuItem,
   Select,
   FormControl,
+  FormControlLabel,
   InputLabel,
+  Switch,
   Link as MuiLink,
   Tooltip,
   Chip,
@@ -320,6 +322,7 @@ function JobDetailModal({
   const [isEditing, setIsEditing] = useState(false);
   const [editedJob, setEditedJob] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [paperworkSaving, setPaperworkSaving] = useState(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [files, setFiles] = useState([]);
@@ -704,6 +707,24 @@ function JobDetailModal({
       throw error;
     } finally {
       setChangeOrdersSaving(false);
+    }
+  };
+
+  const handlePaperworkToggle = async (field, checked) => {
+    const previous = Boolean(job?.[field]);
+    setJob((prev) => (prev ? { ...prev, [field]: checked } : prev));
+    setEditedJob((prev) => (prev ? { ...prev, [field]: checked } : prev));
+    setPaperworkSaving(field);
+    try {
+      await axios.patch(`${API_URL}/jobs/${jobId}`, { [field]: checked });
+      onJobDataChanged({ type: 'job' });
+    } catch (error) {
+      console.error('Error saving paperwork flag:', error);
+      setJob((prev) => (prev ? { ...prev, [field]: previous } : prev));
+      setEditedJob((prev) => (prev ? { ...prev, [field]: previous } : prev));
+      toast.error('Could not save that');
+    } finally {
+      setPaperworkSaving(null);
     }
   };
 
@@ -1560,6 +1581,45 @@ function JobDetailModal({
           <Tab label="Files" />
           <Tab label="Notes" />
         </Tabs>
+      </Box>
+
+      <Box
+        sx={{
+          px: 2.5,
+          py: 0.75,
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          columnGap: 2,
+          borderBottom: '1px solid',
+          borderColor: 'divider',
+          flexShrink: 0,
+        }}
+      >
+        <FormControlLabel
+          sx={{ mr: 0, my: 0 }}
+          control={
+            <Switch
+              size="small"
+              checked={Boolean(job.floorPlansComplete)}
+              disabled={paperworkSaving === 'floorPlansComplete'}
+              onChange={(event) => handlePaperworkToggle('floorPlansComplete', event.target.checked)}
+            />
+          }
+          label="Floor plans complete"
+        />
+        <FormControlLabel
+          sx={{ mr: 0, my: 0 }}
+          control={
+            <Switch
+              size="small"
+              checked={Boolean(job.takeoffComplete)}
+              disabled={paperworkSaving === 'takeoffComplete'}
+              onChange={(event) => handlePaperworkToggle('takeoffComplete', event.target.checked)}
+            />
+          }
+          label="Takeoff complete"
+        />
       </Box>
 
       <DialogContent sx={{ px: 2.5, py: 2.5 }}>
