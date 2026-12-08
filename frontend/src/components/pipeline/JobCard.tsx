@@ -184,8 +184,15 @@ function JobCard(props: Record<string, unknown>) {
           '&:last-child': { pb: contentPy },
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5 }}>
-          <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
+            alignItems: 'center',
+            columnGap: 0.5,
+          }}
+        >
+          <Box sx={{ minWidth: 0 }}>
           {worksheetNote ? (
             <Tooltip
               title={
@@ -234,31 +241,15 @@ function JobCard(props: Record<string, unknown>) {
           )}
           </Box>
         <Box
-          aria-label={`Floor plans ${job.floorPlansComplete ? 'complete' : 'not complete'}, takeoff ${job.takeoffComplete ? 'complete' : 'not complete'}`}
+          aria-label={`Takeoff ${job.takeoffComplete ? 'complete' : 'not complete'}, floor plans ${job.floorPlansComplete ? 'complete' : 'not complete'}`}
           sx={{
             display: 'flex',
             alignItems: 'center',
-            gap: 0.35,
-            flexShrink: 0,
-            mt: ultraCompact ? 0.15 : 0.25,
+            justifyContent: 'center',
+            gap: 0.4,
+            justifySelf: 'center',
           }}
         >
-          <Tooltip title={job.floorPlansComplete ? 'Floor plans complete' : 'Floor plans not complete'}>
-            <Box
-              component="span"
-              sx={{
-                fontSize: narrow ? '0.65rem' : '0.75rem',
-                fontWeight: 700,
-                lineHeight: 1,
-                color: job.floorPlansComplete ? 'success.main' : 'text.secondary',
-              }}
-            >
-              {job.floorPlansComplete ? 'T' : 'F'}
-            </Box>
-          </Tooltip>
-          <Box component="span" aria-hidden sx={{ color: 'text.disabled', fontSize: narrow ? '0.6rem' : '0.7rem', lineHeight: 1 }}>
-            /
-          </Box>
           <Tooltip title={job.takeoffComplete ? 'Takeoff complete' : 'Takeoff not complete'}>
             <Box
               component="span"
@@ -269,11 +260,27 @@ function JobCard(props: Record<string, unknown>) {
                 color: job.takeoffComplete ? 'success.main' : 'text.secondary',
               }}
             >
-              {job.takeoffComplete ? 'T' : 'F'}
+              T
+            </Box>
+          </Tooltip>
+          <Box component="span" aria-hidden sx={{ color: 'text.disabled', fontSize: narrow ? '0.6rem' : '0.7rem', lineHeight: 1 }}>
+            {' / '}
+          </Box>
+          <Tooltip title={job.floorPlansComplete ? 'Floor plans complete' : 'Floor plans not complete'}>
+            <Box
+              component="span"
+              sx={{
+                fontSize: narrow ? '0.65rem' : '0.75rem',
+                fontWeight: 700,
+                lineHeight: 1,
+                color: job.floorPlansComplete ? 'success.main' : 'text.secondary',
+              }}
+            >
+              F
             </Box>
           </Tooltip>
         </Box>
-        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.4, flexShrink: 0 }}>
+        <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', gap: 0.4 }}>
           {needsMapFix ? (
             <Tooltip title={mapFixLabel}>
               <IconButton

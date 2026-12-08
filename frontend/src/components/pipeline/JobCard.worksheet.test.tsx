@@ -31,17 +31,17 @@ describe('JobCard worksheet note', () => {
     expect(screen.getByRole('tooltip')).toHaveTextContent('Post To Post');
   });
 
-  it('shows floor plans and takeoff as T or F between the description and the payment squares', () => {
+  it('keeps the card mark as T / F in the center, even when neither is done', () => {
     renderCard({
       title: 'Pamplona',
       description: 'C.H Anderson',
-      floorPlansComplete: true,
+      floorPlansComplete: false,
       takeoffComplete: false,
-      valueContracted: 1000,
     });
     const description = screen.getByText('C.H Anderson');
-    const paperwork = screen.getByLabelText('Floor plans complete, takeoff not complete');
-    expect(paperwork).toHaveTextContent('T/F');
+    const paperwork = screen.getByLabelText('Takeoff not complete, floor plans not complete');
+    expect(paperwork).toHaveTextContent('T / F');
+    expect(paperwork).not.toHaveTextContent('F / F');
     expect(description.compareDocumentPosition(paperwork) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
