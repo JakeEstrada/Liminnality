@@ -31,17 +31,18 @@ describe('JobCard worksheet note', () => {
     expect(screen.getByRole('tooltip')).toHaveTextContent('Post To Post');
   });
 
-  it('keeps the card mark as T / F in the center, even when neither is done', () => {
+  it('shows F T H in the center, with no slash', () => {
     renderCard({
       title: 'Pamplona',
       description: 'C.H Anderson',
       floorPlansComplete: false,
-      takeoffComplete: false,
+      takeoffComplete: true,
+      hardwareReady: false,
     });
     const description = screen.getByText('C.H Anderson');
-    const paperwork = screen.getByLabelText('Takeoff not complete, floor plans not complete');
-    expect(paperwork).toHaveTextContent('T / F');
-    expect(paperwork).not.toHaveTextContent('F / F');
+    const paperwork = screen.getByLabelText('Floor plans not complete, takeoff complete, hardware not ready');
+    expect(paperwork).toHaveTextContent('FTH');
+    expect(paperwork).not.toHaveTextContent('/');
     expect(description.compareDocumentPosition(paperwork) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

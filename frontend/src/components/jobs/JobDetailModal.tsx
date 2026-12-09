@@ -1620,6 +1620,18 @@ function JobDetailModal({
           }
           label="Takeoff complete"
         />
+        <FormControlLabel
+          sx={{ mr: 0, my: 0 }}
+          control={
+            <Switch
+              size="small"
+              checked={Boolean(job.hardwareReady)}
+              disabled={paperworkSaving === 'hardwareReady'}
+              onChange={(event) => handlePaperworkToggle('hardwareReady', event.target.checked)}
+            />
+          }
+          label="Hardware ready"
+        />
       </Box>
 
       <DialogContent sx={{ px: 2.5, py: 2.5 }}>

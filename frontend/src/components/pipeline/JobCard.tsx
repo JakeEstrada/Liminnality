@@ -241,44 +241,46 @@ function JobCard(props: Record<string, unknown>) {
           )}
           </Box>
         <Box
-          aria-label={`Takeoff ${job.takeoffComplete ? 'complete' : 'not complete'}, floor plans ${job.floorPlansComplete ? 'complete' : 'not complete'}`}
+          aria-label={`Floor plans ${job.floorPlansComplete ? 'complete' : 'not complete'}, takeoff ${job.takeoffComplete ? 'complete' : 'not complete'}, hardware ${job.hardwareReady ? 'ready' : 'not ready'}`}
           sx={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 0.4,
+            gap: 0.75,
             justifySelf: 'center',
           }}
         >
-          <Tooltip title={job.takeoffComplete ? 'Takeoff complete' : 'Takeoff not complete'}>
-            <Box
-              component="span"
-              sx={{
-                fontSize: narrow ? '0.65rem' : '0.75rem',
-                fontWeight: 700,
-                lineHeight: 1,
-                color: job.takeoffComplete ? 'success.main' : 'text.secondary',
-              }}
-            >
-              T
-            </Box>
-          </Tooltip>
-          <Box component="span" aria-hidden sx={{ color: 'text.disabled', fontSize: narrow ? '0.6rem' : '0.7rem', lineHeight: 1 }}>
-            {' / '}
-          </Box>
-          <Tooltip title={job.floorPlansComplete ? 'Floor plans complete' : 'Floor plans not complete'}>
-            <Box
-              component="span"
-              sx={{
-                fontSize: narrow ? '0.65rem' : '0.75rem',
-                fontWeight: 700,
-                lineHeight: 1,
-                color: job.floorPlansComplete ? 'success.main' : 'text.secondary',
-              }}
-            >
-              F
-            </Box>
-          </Tooltip>
+          {[
+            {
+              letter: 'F',
+              done: Boolean(job.floorPlansComplete),
+              title: job.floorPlansComplete ? 'Floor plans complete' : 'Floor plans not complete',
+            },
+            {
+              letter: 'T',
+              done: Boolean(job.takeoffComplete),
+              title: job.takeoffComplete ? 'Takeoff complete' : 'Takeoff not complete',
+            },
+            {
+              letter: 'H',
+              done: Boolean(job.hardwareReady),
+              title: job.hardwareReady ? 'Hardware ready' : 'Hardware not ready',
+            },
+          ].map((mark) => (
+            <Tooltip key={mark.letter} title={mark.title}>
+              <Box
+                component="span"
+                sx={{
+                  fontSize: narrow ? '0.65rem' : '0.75rem',
+                  fontWeight: 700,
+                  lineHeight: 1,
+                  color: mark.done ? 'success.main' : 'text.secondary',
+                }}
+              >
+                {mark.letter}
+              </Box>
+            </Tooltip>
+          ))}
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', gap: 0.4 }}>
           {needsMapFix ? (

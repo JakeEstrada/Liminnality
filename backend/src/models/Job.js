@@ -183,6 +183,10 @@ const jobSchema = new mongoose.Schema({
     type: Boolean,
     default: false,
   },
+  hardwareReady: {
+    type: Boolean,
+    default: false,
+  },
 
   // Takeoff/job prep details
   takeoff: {
