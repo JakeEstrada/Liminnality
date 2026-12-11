@@ -49,6 +49,7 @@ import {
 import { isAxiosError } from 'axios';
 import toast from 'react-hot-toast';
 import api from '../utils/axios';
+import { formatReceiptMoney, parseReceiptAmount, sanitizeReceiptAmount } from '../utils/receiptAmount';
 import BrandLogo from '../components/common/BrandLogo';
 import { useAuth } from '../context/AuthContext';
 import { FINANCIAL_AMOUNTS_PIN } from '../hooks/useFinancialPinLock';
@@ -529,7 +530,7 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
   );
   const weightedHoursData = calculateWeightedHours(workHours, additionalHours);
   const totalHours = scheduleHours + weightedHoursData.manualHours;
-  const totalReceipts = receipts.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
+  const totalReceipts = receipts.reduce((sum, r) => sum + parseReceiptAmount(r.amount), 0);
   const totalMiles = travelMiles.reduce((sum, row) => sum + (parseFloat(row.miles) || 0), 0);
   const travelCost = totalMiles * PRICE_PER_MILE;
   const grossPay = (parseFloat(ratePerHour) || 0) * weightedHoursData.weighted;
@@ -1696,12 +1697,12 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
                     sx={{ fontSize: '8.5pt', mb: 0.25, lineHeight: 1.35 }}
                   >
                     {(receipt.description || 'Receipt').slice(0, 48)}
-                    {(receipt.description || '').length > 48 ? '…' : ''}: $
-                    {(parseFloat(receipt.amount) || 0).toFixed(2)}
+                    {(receipt.description || '').length > 48 ? '…' : ''}:{' '}
+                    {formatReceiptMoney(parseReceiptAmount(receipt.amount))}
                   </Typography>
                 ))}
                 <Typography variant="body2" sx={{ fontSize: '9pt', mt: 0.75 }}>
-                  <strong>Total:</strong> ${totalReceipts.toFixed(2)}
+                  <strong>Total:</strong> {formatReceiptMoney(totalReceipts)}
                 </Typography>
               </>
             ) : (
@@ -1728,12 +1729,12 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
           <Box sx={{ mb: 1, display: 'flex', flexWrap: 'wrap', columnGap: 2, rowGap: 0.5, justifyContent: 'center' }}>
             <Typography component="span" variant="body2" sx={{ fontSize: '8.5pt', color: '#000' }}><strong>Pay:</strong> ${grossPay.toFixed(2)}</Typography>
             <Typography component="span" variant="body2" sx={{ fontSize: '8.5pt', color: '#000' }}><strong>Travel:</strong> ${travelCost.toFixed(2)}</Typography>
-            <Typography component="span" variant="body2" sx={{ fontSize: '8.5pt', color: '#000' }}><strong>Receipts:</strong> ${totalReceipts.toFixed(2)}</Typography>
+            <Typography component="span" variant="body2" sx={{ fontSize: '8.5pt', color: '#000' }}><strong>Receipts:</strong> {formatReceiptMoney(totalReceipts)}</Typography>
           </Box>
           <Divider sx={{ my: 1, borderWidth: 1, borderColor: '#000' }} />
           <Box sx={{ textAlign: 'center' }}>
             <Typography variant="h6" sx={{ fontWeight: 700, fontSize: '12pt', color: '#000' }}>
-              Overall Total: ${overallTotal.toFixed(2)}
+              Overall Total: {formatReceiptMoney(overallTotal)}
             </Typography>
           </Box>
         </Box>
@@ -2393,7 +2394,7 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
                           label="Amount"
                           value={receipt.amount}
                           onChange={(e) =>
-                            handleReceiptChange(index, 'amount', e.target.value.replace(/[^\d.]/g, ''))
+                            handleReceiptChange(index, 'amount', sanitizeReceiptAmount(e.target.value))
                           }
                           size="small"
                           disabled={!canEdit}
@@ -2424,7 +2425,7 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
                       Total receipts
                     </Typography>
                     <Typography variant="h6" sx={{ fontWeight: 700, color: 'primary.main' }}>
-                      ${totalReceipts.toFixed(2)}
+                      {formatReceiptMoney(totalReceipts)}
                     </Typography>
                   </Paper>
                 )}
@@ -2457,14 +2458,14 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
                   </Box>
                   <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                     <Typography color="text.secondary">Receipts</Typography>
-                    <Typography sx={{ fontWeight: 600 }}>${totalReceipts.toFixed(2)}</Typography>
+                    <Typography sx={{ fontWeight: 600 }}>{formatReceiptMoney(totalReceipts)}</Typography>
                   </Box>
                   <Paper sx={{ p: 2, mt: 1, textAlign: 'center', bgcolor: 'primary.main', color: 'primary.contrastText' }}>
                     <Typography variant="body2" sx={{ opacity: 0.9 }}>
                       Week total
                     </Typography>
                     <Typography variant="h5" sx={{ fontWeight: 700 }}>
-                      ${overallTotal.toFixed(2)}
+                      {formatReceiptMoney(overallTotal)}
                     </Typography>
                   </Paper>
                 </Box>

@@ -37,6 +37,7 @@ import {
   useTheme,
 } from '@mui/material';
 import RfidTimesheetPage from './RfidTimesheetPage';
+import { formatReceiptMoney, parseReceiptAmount, sanitizeReceiptAmount } from '../utils/receiptAmount';
 import BrandLogo from '../components/common/BrandLogo';
 import {
   Print as PrintIcon,
@@ -222,7 +223,7 @@ function ManualPayrollPage() {
 
   // Calculate total receipts
   const totalReceipts = receipts.reduce((sum, receipt) => {
-    return sum + (parseFloat(receipt.amount) || 0);
+    return sum + parseReceiptAmount(receipt.amount);
   }, 0);
 
   // Calculate pay hours (weighted hours × rate per hour)
@@ -585,12 +586,12 @@ function ManualPayrollPage() {
                     sx={{ fontSize: '8.5pt', mb: 0.25, lineHeight: 1.35 }}
                   >
                     {(receipt.description || 'Receipt').slice(0, 48)}
-                    {(receipt.description || '').length > 48 ? '…' : ''}: $
-                    {(parseFloat(receipt.amount) || 0).toFixed(2)}
+                    {(receipt.description || '').length > 48 ? '…' : ''}:{' '}
+                    {formatReceiptMoney(parseReceiptAmount(receipt.amount))}
                   </Typography>
                 ))}
                 <Typography variant="body2" sx={{ fontSize: '9pt', mt: 0.75 }}>
-                  <strong>Total:</strong> ${totalReceipts.toFixed(2)}
+                  <strong>Total:</strong> {formatReceiptMoney(totalReceipts)}
                 </Typography>
               </>
             ) : (
@@ -617,12 +618,12 @@ function ManualPayrollPage() {
           <Box sx={{ mb: 1, display: 'flex', flexWrap: 'wrap', columnGap: 2, rowGap: 0.5, justifyContent: 'center' }}>
             <Typography component="span" variant="body2" sx={{ fontSize: '8.5pt', color: '#000' }}><strong>Pay:</strong> ${payHours.toFixed(2)}</Typography>
             <Typography component="span" variant="body2" sx={{ fontSize: '8.5pt', color: '#000' }}><strong>Travel:</strong> ${travelCost.toFixed(2)}</Typography>
-            <Typography component="span" variant="body2" sx={{ fontSize: '8.5pt', color: '#000' }}><strong>Receipts:</strong> ${totalReceipts.toFixed(2)}</Typography>
+            <Typography component="span" variant="body2" sx={{ fontSize: '8.5pt', color: '#000' }}><strong>Receipts:</strong> {formatReceiptMoney(totalReceipts)}</Typography>
           </Box>
           <Divider sx={{ my: 1, borderWidth: 1, borderColor: '#000' }} />
           <Box sx={{ textAlign: 'center' }}>
             <Typography variant="h6" sx={{ fontWeight: 700, fontSize: '12pt', color: '#000' }}>
-              Overall Total: ${overallTotal.toFixed(2)}
+              Overall Total: {formatReceiptMoney(overallTotal)}
             </Typography>
           </Box>
         </Box>
@@ -1062,10 +1063,10 @@ function ManualPayrollPage() {
                       <TextField
                         label="Amount"
                         value={receipt.amount || ''}
-                        onChange={(e) => handleReceiptsChange(index, 'amount', e.target.value)}
+                        onChange={(e) => handleReceiptsChange(index, 'amount', sanitizeReceiptAmount(e.target.value))}
                         size="small"
-                        type="number"
                         placeholder="0.00"
+                        inputProps={{ inputMode: 'decimal' }}
                         InputProps={{
                           startAdornment: <Typography sx={{ mr: 1, color: 'text.secondary' }}>$</Typography>
                         }}
@@ -1099,7 +1100,7 @@ function ManualPayrollPage() {
                       Total Receipts
                     </Typography>
                     <Typography variant="h6" sx={{ fontWeight: 700, color: 'primary.main', fontSize: '1.2rem' }}>
-                      ${totalReceipts.toFixed(2)}
+                      {formatReceiptMoney(totalReceipts)}
                     </Typography>
                   </Paper>
                 </Box>
@@ -1145,7 +1146,7 @@ function ManualPayrollPage() {
                     Receipts
                   </Typography>
                   <Typography variant="h6" sx={{ fontWeight: 600, fontSize: '1.2rem' }}>
-                    ${totalReceipts.toFixed(2)}
+                    {formatReceiptMoney(totalReceipts)}
                   </Typography>
                 </Box>
               </Box>
@@ -1157,7 +1158,7 @@ function ManualPayrollPage() {
                   Overall Total
                 </Typography>
                 <Typography variant="h4" sx={{ fontWeight: 700, fontSize: '2rem' }}>
-                  ${overallTotal.toFixed(2)}
+                  {formatReceiptMoney(overallTotal)}
                 </Typography>
               </Paper>
                 </CardContent>
