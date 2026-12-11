@@ -1,5 +1,5 @@
 /**
- * RfidTimesheetPage — RFID-derived timesheets by employee & pay period (Fri–Thu; Daniel Mon–Sun).
+ * RfidTimesheetPage — RFID-derived timesheets by employee & pay period (Fri–Thu; Daniel Sat–Fri).
  * Shown as the Payroll tab on /payroll. /rfid-timesheets redirects there.
  * Current week and payday week are editable. Older weeks unlock with the financial PIN.
  */
@@ -80,7 +80,6 @@ import {
   getPayPeriodDayDates,
   getPayPeriodForDate,
   isCurrentPayPeriod,
-  isDanielEmployee,
   isEditablePayPeriod,
   isPastPayPeriod,
   listRecentPayPeriods,
@@ -505,7 +504,6 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
     [selectedEmployee?.id],
   );
   const currentPeriodId = getPayPeriodForDate(new Date(), payCalendar).id;
-  const danielWeek = isDanielEmployee(selectedEmployee?.id);
 
   const activeShiftProfile = useMemo((): RfidEmployeeShiftProfile => {
     if (!selectedEmployee) return defaultShiftProfile();
@@ -1767,7 +1765,7 @@ function RfidTimesheetPage({ hidePageTitle = false }: { hidePageTitle?: boolean 
             : isPastWeek
               ? 'Previous week unlocked for this session. Click Edit to change hours.'
               : canOpenEditor
-                ? `This is the week being paid today. You can still Edit until the end of payday${danielWeek ? ' Monday' : ' Friday'} — then it locks.`
+                ? 'This is the week being paid today. You can still Edit until the end of payday Friday — then it locks.'
                 : 'This pay period is in the future. Editing opens when this becomes the current week.'}
         </Alert>
       )}

@@ -11,20 +11,20 @@ export const PAY_PERIOD_DAYS = [
   'Thursday',
 ] as const;
 
-/** Daniel only: Monday → Sunday; hours tracked Mon–Fri. */
+/** Daniel only: Saturday → Friday, paid that Friday. */
 export const DANIEL_PAY_PERIOD_DAYS = [
+  'Saturday',
+  'Sunday',
   'Monday',
   'Tuesday',
   'Wednesday',
   'Thursday',
   'Friday',
-  'Saturday',
-  'Sunday',
 ] as const;
 
 export type PayPeriodDay = (typeof PAY_PERIOD_DAYS)[number] | (typeof DANIEL_PAY_PERIOD_DAYS)[number];
 
-export type PayCalendarId = 'fri-thu' | 'mon-sun';
+export type PayCalendarId = 'fri-thu' | 'sat-fri';
 
 export type PayCalendar = {
   id: PayCalendarId;
@@ -42,10 +42,10 @@ export const SHOP_PAY_CALENDAR: PayCalendar = {
 };
 
 export const DANIEL_PAY_CALENDAR: PayCalendar = {
-  id: 'mon-sun',
-  weekStartDay: 1,
+  id: 'sat-fri',
+  weekStartDay: 6,
   days: DANIEL_PAY_PERIOD_DAYS,
-  payDateOffsetDays: 7,
+  payDateOffsetDays: 6,
 };
 
 export type PayPeriod = {

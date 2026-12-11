@@ -15,13 +15,13 @@ const PAY_PERIOD_DAYS = [
 ];
 
 const DANIEL_PAY_PERIOD_DAYS = [
+  'Saturday',
+  'Sunday',
   'Monday',
   'Tuesday',
   'Wednesday',
   'Thursday',
   'Friday',
-  'Saturday',
-  'Sunday',
 ];
 
 const RFID_SCAN_BURST_MS = 5 * 60 * 1000;
@@ -135,7 +135,7 @@ function isDanielEmployee(nameOrKey) {
 
 function getPayCalendar(employeeKey = '') {
   if (isDanielEmployee(employeeKey)) {
-    return { weekStartDay: 1, days: DANIEL_PAY_PERIOD_DAYS };
+    return { weekStartDay: 6, days: DANIEL_PAY_PERIOD_DAYS };
   }
   return { weekStartDay: 5, days: PAY_PERIOD_DAYS };
 }

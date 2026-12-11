@@ -1,4 +1,5 @@
-import { getPayPeriodForDate } from './payPeriod';
+import { format } from 'date-fns';
+import { DANIEL_PAY_CALENDAR, getPayPeriodForDate } from './payPeriod';
 import {
   buildTimesheetRowsFromScans,
   defaultShiftProfile,
@@ -96,6 +97,17 @@ describe('payroll roster', () => {
     expect(parseRosterNames('Ryan\nBlaine\nryan\n')).toEqual(['Ryan', 'Blaine']);
     expect(parseRosterNames('Name,Phone\nShawn,(714) 555-0100\n')).toEqual(['Shawn']);
     expect(parseRosterNames('Felix, Daniel, Jake')).toEqual(['Felix', 'Daniel', 'Jake']);
+  });
+});
+
+describe('Daniel pay week', () => {
+  it('runs Saturday through Friday and pays that Friday', () => {
+    const period = getPayPeriodForDate(new Date(2026, 11, 11, 12), DANIEL_PAY_CALENDAR);
+    expect(format(period.start, 'yyyy-MM-dd')).toBe('2026-12-05');
+    expect(format(period.end, 'yyyy-MM-dd')).toBe('2026-12-11');
+    expect(period.days[0]).toBe('Saturday');
+    expect(period.days[6]).toBe('Friday');
+    expect(format(period.payDate, 'yyyy-MM-dd')).toBe('2026-12-11');
   });
 });
 
