@@ -231,11 +231,15 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
   const [calText, setCalText] = useState('');
   const [rulesOpen, setRulesOpen] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<HardwareRule[]>([]);
+  const [jobFiles, setJobFiles] = useState<Array<{ _id: string; originalName?: string; mimetype?: string }>>([]);
+  const [filePick, setFilePick] = useState('');
   const svgRef = useRef<SVGSVGElement | null>(null);
   const objectsRef = useRef(objects);
   const pastRef = useRef<PlanObject[][]>([]);
   const dragRef = useRef<{ kind: string; id?: string; index?: number; last: Point; view?: typeof view } | null>(null);
   const ignoreClick = useRef(false);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
   const railRef = useRef(railDraft);
   const profileRef = useRef(railProfile);
   objectsRef.current = objects;
@@ -271,6 +275,23 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
         if (!cancelled) setLoading(false);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId]);
+
+  useEffect(() => {
+    if (!jobId) return undefined;
+    let cancelled = false;
+    api.get(`/files/job/${jobId}`)
+      .then((response) => {
+        if (cancelled) return;
+        const list = Array.isArray(response.data) ? response.data : [];
+        setJobFiles(list.filter((file) => /^(application\/pdf|image\/jpeg|image\/jpg|image\/png|image\/webp)$/.test(file?.mimetype || '')));
+      })
+      .catch(() => {
+        if (!cancelled) setJobFiles([]);
+      });
     return () => {
       cancelled = true;
     };
@@ -820,18 +841,64 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
     });
   };
 
+  function planNameFromFile(filename: string) {
+    const base = filename.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
+    return base.slice(0, 80) || 'Main stair';
+  }
+
+  async function ensurePlan(preferredName?: string) {
+    if (!jobId) return null;
+    if (activeIdRef.current) return activeIdRef.current;
+    const response = await api.post(`/jobs/${jobId}/floor-plans`, {
+      name: (preferredName || 'Main stair').slice(0, 80) || 'Main stair',
+    });
+    const plan = response.data.plan as PlanRecord;
+    setPlans((prev) => [...prev, plan]);
+    setActiveId(plan.id);
+    activeIdRef.current = plan.id;
+    setObjects([]);
+    objectsRef.current = [];
+    setCalibration(null);
+    setBackground(null);
+    setName(plan.name || '');
+    setDirty(false);
+    return plan.id;
+  }
+
   async function onUpload(file: File | null) {
-    if (!file || !jobId || !activeId) return;
-    const body = new FormData();
-    body.append('file', file);
+    if (!file || !jobId) return;
     try {
-      const response = await api.post(`/jobs/${jobId}/floor-plans/${activeId}/background`, body);
+      const planId = await ensurePlan(planNameFromFile(file.name));
+      if (!planId) return;
+      const body = new FormData();
+      body.append('file', file);
+      const response = await api.post(`/jobs/${jobId}/floor-plans/${planId}/background`, body);
       const plan = response.data.plan as PlanRecord;
       setPlans((prev) => prev.map((item) => (item.id === plan.id ? plan : item)));
       setBackground(plan.background);
       setDirty(false);
+      toast.success('Plan background uploaded');
     } catch (error) {
       toast.error(error?.response?.data?.error || 'Could not upload that plan');
+    }
+  }
+
+  async function useExistingFile(fileId: string) {
+    const file = jobFiles.find((item) => item._id === fileId);
+    if (!file || !jobId) return;
+    try {
+      const planId = await ensurePlan(planNameFromFile(file.originalName || 'Floor plan'));
+      if (!planId) return;
+      const response = await api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
+        background: { fileId, page: 0, locked: true },
+      });
+      const plan = response.data.plan as PlanRecord;
+      setPlans((prev) => prev.map((item) => (item.id === plan.id ? plan : item)));
+      setBackground(plan.background);
+      setDirty(false);
+      toast.success('That file is the plan background');
+    } catch (error) {
+      toast.error(error?.response?.data?.error || 'Could not use that file');
     }
   }
 
@@ -967,6 +1034,37 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
           {plans.map((plan) => <MenuItem key={plan.id} value={plan.id}>{plan.name}</MenuItem>)}
         </TextField>
         <Button size="small" variant="outlined" onClick={createPlan}>New plan</Button>
+        <Button size="small" component="label" variant="contained">
+          Upload plan
+          <input
+            hidden
+            type="file"
+            accept="application/pdf,image/jpeg,image/png,image/webp"
+            onChange={(event) => {
+              onUpload(event.target.files?.[0] || null);
+              event.target.value = '';
+            }}
+          />
+        </Button>
+        {jobFiles.length > 0 && (
+          <TextField
+            select
+            size="small"
+            label="File on this job"
+            value={filePick}
+            onChange={(event) => {
+              const fileId = event.target.value;
+              setFilePick('');
+              if (fileId) useExistingFile(fileId);
+            }}
+            sx={{ minWidth: 240 }}
+          >
+            <MenuItem value="">Choose a PDF or photo</MenuItem>
+            {jobFiles.map((file) => (
+              <MenuItem key={file._id} value={file._id}>{file.originalName || 'File'}</MenuItem>
+            ))}
+          </TextField>
+        )}
         {activePlan && (
           <TextField
             size="small"
@@ -1004,7 +1102,9 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
       </Box>
 
       {!activePlan && !loading && (
-        <Alert severity="info">No floor plans on this job yet. Start a blank sketch or upload a plan.</Alert>
+        <Alert severity="info">
+          No floor plan yet. Use Upload plan, or pick the PDF already on this job from File on this job.
+        </Alert>
       )}
 
       {activePlan && (
