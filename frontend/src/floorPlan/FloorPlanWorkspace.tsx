@@ -289,6 +289,8 @@ export default function FloorPlanWorkspace({
   const [rules, setRules] = useState<HardwareRule[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [objects, setObjects] = useState<PlanObject[]>([]);
+  const [sheetObjects, setSheetObjects] = useState<PlanObject[]>([]);
+  const [editStamp, setEditStamp] = useState(0);
   const [calibration, setCalibration] = useState<PlanRecord['calibration']>(null);
   const [name, setName] = useState('');
   const [background, setBackground] = useState<PlanRecord['background']>(null);
@@ -327,7 +329,20 @@ export default function FloorPlanWorkspace({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const objectsRef = useRef(objects);
   const pastRef = useRef<PlanObject[][]>([]);
-  const dragRef = useRef<{ kind: string; id?: string; index?: number; last: Point; view?: typeof view } | null>(null);
+  const dragRef = useRef<{
+    kind: string;
+    id?: string;
+    index?: number;
+    last: Point;
+    planLast?: Point;
+    originX?: number;
+    originY?: number;
+    moved?: boolean;
+  } | null>(null);
+  const saveGen = useRef(0);
+  const frameRef = useRef(0);
+  const pendingMove = useRef<{ clientX: number; clientY: number } | null>(null);
+  const flushMoveRef = useRef<(pt: Point, clientX: number, clientY: number) => void>(() => {});
   const erasedRef = useRef<Set<string>>(new Set());
   const ignoreClick = useRef(false);
   const activeIdRef = useRef(activeId);
@@ -359,6 +374,7 @@ export default function FloorPlanWorkspace({
         if (first) {
           setActiveId(first.id);
           setObjects(first.objects || []);
+          setSheetObjects(first.objects || []);
           setCalibration(first.calibration || null);
           setBackground(first.background || null);
           setName(first.name || '');
@@ -392,27 +408,34 @@ export default function FloorPlanWorkspace({
   }, [jobId]);
 
   useEffect(() => {
-    if (!dirty || !jobId || !activeId) return undefined;
-    const planId = activeId;
+    if (!editStamp) return undefined;
+    const gen = saveGen.current;
     const handle = setTimeout(async () => {
+      const draft = draftRef.current;
+      if (!draft.jobId || !draft.activeId) return;
       setSaving(true);
       try {
-        const response = await trackFloorPlanSave(api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
-          name,
-          calibration,
+        const response = await trackFloorPlanSave(api.patch(`/jobs/${draft.jobId}/floor-plans/${draft.activeId}`, {
+          name: draft.name,
+          calibration: draft.calibration,
           objects: objectsRef.current,
-          background,
+          background: draft.background,
         }));
-        setPlans((prev) => prev.map((plan) => (plan.id === planId ? response.data.plan : plan)));
+        if (saveGen.current !== gen) return;
+        setPlans((prev) => prev.map((plan) => (plan.id === draft.activeId ? response.data.plan : plan)));
         setDirty(false);
       } catch (error) {
-        toast.error(error?.response?.data?.error || 'Could not save the floor plan');
+        if (saveGen.current === gen) toast.error(error?.response?.data?.error || 'Could not save the floor plan');
       } finally {
-        setSaving(false);
+        if (saveGen.current === gen) setSaving(false);
       }
-    }, 500);
+    }, 1200);
     return () => clearTimeout(handle);
-  }, [dirty, objects, calibration, name, background, activeId, jobId]);
+  }, [editStamp]);
+
+  useEffect(() => () => {
+    if (frameRef.current) cancelAnimationFrame(frameRef.current);
+  }, []);
 
   const draftRef = useRef({
     dirty: false,
@@ -500,15 +523,28 @@ export default function FloorPlanWorkspace({
     plan.id === activeId ? { ...plan, name, calibration, objects, background } : plan
   ));
   const sheet: HardwareSheet = useMemo(
-    () => buildHardwareSheet(livePlans, rules, scope === 'plan' ? { planId: activeId } : {}),
-    [livePlans, rules, scope, activeId],
+    () => buildHardwareSheet(
+      plans.map((plan) => (
+        plan.id === activeId ? { ...plan, name, calibration, objects: sheetObjects, background } : plan
+      )),
+      rules,
+      scope === 'plan' ? { planId: activeId } : {},
+    ),
+    [plans, activeId, name, calibration, sheetObjects, background, rules, scope],
   );
+
+  function markEdit() {
+    saveGen.current += 1;
+    setDirty(true);
+    setEditStamp((stamp) => stamp + 1);
+  }
 
   function mutate(next: PlanObject[], record = true) {
     if (record) pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
     objectsRef.current = next;
     setObjects(next);
-    setDirty(true);
+    setSheetObjects(next);
+    markEdit();
   }
 
   function undo() {
@@ -517,7 +553,8 @@ export default function FloorPlanWorkspace({
     pastRef.current = pastRef.current.slice(0, -1);
     objectsRef.current = prev;
     setObjects(prev);
-    setDirty(true);
+    setSheetObjects(prev);
+    markEdit();
   }
 
   function chooseTool(next: Tool) {
@@ -576,6 +613,7 @@ export default function FloorPlanWorkspace({
     }
     setActiveId(plan.id);
     setObjects(plan.objects || []);
+    setSheetObjects(plan.objects || []);
     objectsRef.current = plan.objects || [];
     setCalibration(plan.calibration || null);
     setBackground(plan.background || null);
@@ -599,6 +637,7 @@ export default function FloorPlanWorkspace({
     else {
       setActiveId(null);
       setObjects([]);
+      setSheetObjects([]);
       setName('');
       setBackground(null);
     }
@@ -671,6 +710,7 @@ export default function FloorPlanWorkspace({
     mutate(next);
     setPostDraft((current) => ({ ...current, name: nextPostLabel(next) }));
     setSelectedId(null);
+    setHighlight([]);
   }
 
   function removeSelected() {
@@ -694,12 +734,21 @@ export default function FloorPlanWorkspace({
     setSelectedId(null);
   }
 
+  function hitPad() {
+    const svg = svgRef.current;
+    if (!svg) return 18;
+    const rect = svg.getBoundingClientRect();
+    const width = svg.viewBox.baseVal.width || view.w || 1;
+    return Math.max(10, (18 / (rect.width || 1)) * width);
+  }
+
   function hitTest(pt: Point) {
     const current = objectsRef.current;
+    const pad = hitPad();
     for (let i = current.length - 1; i >= 0; i -= 1) {
       const obj = current[i];
       if (obj.type === 'post') {
-        const half = displayHalf(obj, scale);
+        const half = displayHalf(obj, scale) + pad;
         if (Math.abs(pt.x - (obj.x || 0)) <= half && Math.abs(pt.y - (obj.y || 0)) <= half) {
           return { id: obj.id, type: 'post' as const };
         }
@@ -709,12 +758,12 @@ export default function FloorPlanWorkspace({
       if (obj.type === 'rail') {
         for (let index = 0; index < (obj.points || []).length; index += 1) {
           const point = obj.points![index];
-          if (Math.hypot(point.x - pt.x, point.y - pt.y) <= 8) {
+          if (Math.hypot(point.x - pt.x, point.y - pt.y) <= pad) {
             return { id: obj.id, type: 'rail' as const, pointIndex: index };
           }
         }
       }
-      if (obj.type === 'fitting' && Math.hypot((obj.x || 0) - pt.x, (obj.y || 0) - pt.y) <= 10) {
+      if (obj.type === 'fitting' && Math.hypot((obj.x || 0) - pt.x, (obj.y || 0) - pt.y) <= pad) {
         return { id: obj.id, type: 'fitting' as const };
       }
     }
@@ -728,7 +777,7 @@ export default function FloorPlanWorkspace({
             ? arcPoints(obj.points[index], segment.through, obj.points[index + 1], 12)
             : [obj.points[index], obj.points[index + 1]];
           for (let sample = 0; sample < samples.length - 1; sample += 1) {
-            if (distToSegment(pt, samples[sample], samples[sample + 1]) <= 8) {
+            if (distToSegment(pt, samples[sample], samples[sample + 1]) <= pad) {
               return { id: obj.id, type: 'rail' as const };
             }
           }
@@ -736,12 +785,12 @@ export default function FloorPlanWorkspace({
       }
       if (obj.type === 'wall' && obj.points) {
         for (let index = 0; index < obj.points.length - 1; index += 1) {
-          if (distToSegment(pt, obj.points[index], obj.points[index + 1]) <= 8) {
+          if (distToSegment(pt, obj.points[index], obj.points[index + 1]) <= pad) {
             return { id: obj.id, type: 'wall' as const };
           }
         }
       }
-      if (obj.type === 'mountEdge' && obj.a && obj.b && distToSegment(pt, obj.a, obj.b) <= 8) {
+      if (obj.type === 'mountEdge' && obj.a && obj.b && distToSegment(pt, obj.a, obj.b) <= pad) {
         return { id: obj.id, type: 'mountEdge' as const };
       }
     }
@@ -764,7 +813,13 @@ export default function FloorPlanWorkspace({
     if (!svgRef.current || event.button === 2) return;
     const pt = planPoint(event, svgRef.current);
     if (event.button === 1 || tool === 'pan') {
-      dragRef.current = { kind: 'pan', last: { x: event.clientX, y: event.clientY } };
+      dragRef.current = {
+        kind: 'pan',
+        last: { x: event.clientX, y: event.clientY },
+        originX: event.clientX,
+        originY: event.clientY,
+        moved: true,
+      };
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
@@ -793,68 +848,82 @@ export default function FloorPlanWorkspace({
     }
     if (tool === 'select' || tool === 'newel') {
       const hit = hitTest(pt);
-      if (!hit && tool === 'select') {
-        dragRef.current = { kind: 'pan', last: { x: event.clientX, y: event.clientY } };
-        event.currentTarget.setPointerCapture(event.pointerId);
-        return;
-      }
       if (tool === 'newel' && hit?.type !== 'post') return;
       setSelectedId(hit?.id || null);
+      setHighlight(hit ? [hit.id] : []);
       setSelectedPoint(hit && 'pointIndex' in hit ? hit.pointIndex ?? null : null);
-      if (hit) {
-        pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
-        dragRef.current = {
-          kind: hit && 'pointIndex' in hit && hit.pointIndex != null ? 'point' : 'object',
-          id: hit.id,
-          index: 'pointIndex' in hit ? hit.pointIndex : undefined,
-          last: pt,
-        };
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }
+      dragRef.current = {
+        kind: hit ? 'pending-move' : 'pending-pan',
+        id: hit?.id,
+        index: hit && 'pointIndex' in hit ? hit.pointIndex : undefined,
+        last: { x: event.clientX, y: event.clientY },
+        planLast: pt,
+        originX: event.clientX,
+        originY: event.clientY,
+        moved: false,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
     }
   }
 
-  function onPointerMove(event: React.PointerEvent<SVGSVGElement>) {
-    if (!svgRef.current) return;
-    const pt = planPoint(event, svgRef.current);
-    setCursor(pt);
+  function showObjects(next: PlanObject[]) {
+    objectsRef.current = next;
+    setObjects(next);
+  }
+
+  function flushMove(pt: Point, clientX: number, clientY: number) {
     const drag = dragRef.current;
+    if (tool === 'newel' || tool === 'wall' || tool === 'curve' || tool === 'erase') setCursor(pt);
     if (drag?.kind === 'erase') {
       eraseAt(pt);
-      return;
-    }
-    if (drag?.kind === 'pan') {
-      const svg = svgRef.current;
-      const rect = svg.getBoundingClientRect();
-      const dx = ((event.clientX - drag.last.x) / (rect.width || 1)) * view.w;
-      const dy = ((event.clientY - drag.last.y) / (rect.height || 1)) * view.h;
-      drag.last = { x: event.clientX, y: event.clientY };
-      setView((current) => ({ ...current, x: current.x - dx, y: current.y - dy }));
       return;
     }
     if (rubber) {
       setRubber({ ...rubber, current: pt });
       return;
     }
-    if (railRef.current) {
-      const at = snapped(pt);
-      setRailDraft((draft) => (draft ? { ...draft, preview: { x: at.x, y: at.y, snap: at.snap } } : draft));
+    if (railRef.current && (tool === 'rail' || tool === 'curve') && drag?.kind !== 'pending-move' && drag?.kind !== 'object' && drag?.kind !== 'point') {
+      if (tool === 'rail') {
+        const at = snapped(pt);
+        setRailDraft((draft) => (draft ? { ...draft, preview: { x: at.x, y: at.y, snap: at.snap } } : draft));
+      }
       return;
     }
-    if (drag?.id && drag.last) {
-      const dx = pt.x - drag.last.x;
-      const dy = pt.y - drag.last.y;
-      drag.last = pt;
+    if (!drag) return;
+    const originX = drag.originX ?? clientX;
+    const originY = drag.originY ?? clientY;
+    if (!drag.moved && Math.hypot(clientX - originX, clientY - originY) < 5) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      if (drag.kind === 'pending-move' && drag.id) {
+        pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
+        drag.kind = drag.index != null ? 'point' : 'object';
+      } else if (drag.kind === 'pending-pan') {
+        drag.kind = 'pan';
+        drag.last = { x: clientX, y: clientY };
+      }
+    }
+    if (drag.kind === 'pan') {
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      const dx = ((clientX - drag.last.x) / (rect.width || 1)) * view.w;
+      const dy = ((clientY - drag.last.y) / (rect.height || 1)) * view.h;
+      drag.last = { x: clientX, y: clientY };
+      setView((current) => ({ ...current, x: current.x - dx, y: current.y - dy }));
+      return;
+    }
+    if (drag.id && drag.planLast && (drag.kind === 'object' || drag.kind === 'point')) {
+      const dx = pt.x - drag.planLast.x;
+      const dy = pt.y - drag.planLast.y;
+      drag.planLast = pt;
       if (drag.kind === 'point' && drag.index != null) {
         const rail = objectsRef.current.find((obj) => obj.id === drag.id);
         const point = rail?.points?.[drag.index];
-        if (point?.snap?.kind === 'post') {
-          const next = translatePost(objectsRef.current, point.snap.targetId, dx, dy);
-          objectsRef.current = next;
-          setObjects(next);
-          setDirty(true);
+        if (point?.snap?.kind === 'post' && point.snap.targetId) {
+          showObjects(translatePost(objectsRef.current, point.snap.targetId, dx, dy));
         } else if (rail) {
-          const next = objectsRef.current.map((obj) => {
+          showObjects(objectsRef.current.map((obj) => {
             if (obj.id !== rail.id || !obj.points) return obj;
             return {
               ...obj,
@@ -862,23 +931,39 @@ export default function FloorPlanWorkspace({
                 index === drag.index ? { ...entry, x: entry.x + dx, y: entry.y + dy, snap: null } : entry
               )),
             };
-          });
-          objectsRef.current = next;
-          setObjects(next);
-          setDirty(true);
+          }));
         }
       } else {
-        const next = moveFreeGeometry(objectsRef.current, drag.id, dx, dy);
-        objectsRef.current = next;
-        setObjects(next);
-        setDirty(true);
+        showObjects(moveFreeGeometry(objectsRef.current, drag.id, dx, dy));
       }
     }
   }
+  flushMoveRef.current = flushMove;
+
+  function onPointerMove(event: React.PointerEvent<SVGSVGElement>) {
+    pendingMove.current = { clientX: event.clientX, clientY: event.clientY };
+    if (frameRef.current) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0;
+      const svg = svgRef.current;
+      const pending = pendingMove.current;
+      if (!svg || !pending) return;
+      flushMoveRef.current(planPoint(pending, svg), pending.clientX, pending.clientY);
+    });
+  }
 
   function onPointerUp(event: React.PointerEvent<SVGSVGElement>) {
-    if (dragRef.current?.kind === 'erase') erasedRef.current = new Set();
-    if (dragRef.current?.kind === 'object' || dragRef.current?.kind === 'point' || dragRef.current?.kind === 'erase') ignoreClick.current = true;
+    if (frameRef.current) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
+    }
+    const drag = dragRef.current;
+    if (drag?.kind === 'erase') erasedRef.current = new Set();
+    if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point')) {
+      setSheetObjects(objectsRef.current);
+      markEdit();
+    }
+    if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'erase')) ignoreClick.current = true;
     const pt = svgRef.current ? planPoint(event, svgRef.current) : null;
     if (railRef.current?.dragging && pt) {
       const at = snapped(pt);
@@ -1064,6 +1149,7 @@ export default function FloorPlanWorkspace({
     setActiveId(plan.id);
     activeIdRef.current = plan.id;
     setObjects([]);
+    setSheetObjects([]);
     objectsRef.current = [];
     setCalibration(null);
     setBackground(null);
@@ -1308,7 +1394,7 @@ export default function FloorPlanWorkspace({
             value={name}
             onChange={(event) => {
               setName(event.target.value);
-              setDirty(true);
+              markEdit();
             }}
             sx={{ width: 180 }}
           />
@@ -1367,7 +1453,7 @@ export default function FloorPlanWorkspace({
               value={background?.page || 0}
               onChange={(event) => {
                 setBackground((current) => (current ? { ...current, page: Number(event.target.value), locked: true } : current));
-                setDirty(true);
+                markEdit();
               }}
               sx={{ width: 120 }}
             >
@@ -1382,7 +1468,7 @@ export default function FloorPlanWorkspace({
             {tool === 'rail' ? ' · Click each point. Enter finishes. C curves the next part' : ''}
             {tool === 'curve' ? ' · Click the side you are going around, then where the rail comes out' : ''}
             {tool === 'newel' ? ' · Click the plan to place a rectangular post' : ''}
-            {tool === 'select' ? ' · Drag to move. Drag empty space to pan' : ''}
+            {tool === 'select' ? ' · Click to highlight. Drag to move' : ''}
             {tool === 'pan' ? ' · Drag to look around' : ''}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ flexBasis: '100%' }}>
@@ -1401,6 +1487,7 @@ export default function FloorPlanWorkspace({
           onPick={(id) => {
             setTool('select');
             setSelectedId(id);
+            setHighlight([id]);
           }}
           onPlaceAnother={() => chooseTool('newel')}
           onDraft={(patch) => setPostDraft((current) => ({ ...current, ...patch }))}
@@ -1478,12 +1565,12 @@ export default function FloorPlanWorkspace({
                 ))}
                 {objects.map((obj) => {
                   const eraseHover = eraseHoverId === obj.id;
-                  const marked = highlight.includes(obj.id) || selectedId === obj.id || eraseHover;
+                  const picked = highlight.includes(obj.id) || selectedId === obj.id;
                   if (obj.type === 'wall' && obj.points) {
-                    return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : marked ? '#1565c0' : '#455a64'} strokeWidth={eraseHover ? 5 : 3} />;
+                    return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : '#455a64'} strokeWidth={picked || eraseHover ? 6 : 3} />;
                   }
                   if (obj.type === 'landing' && obj.points) {
-                    return <polygon key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="rgba(120,144,156,0.25)" stroke={marked ? '#1565c0' : '#546e7a'} strokeWidth={2} />;
+                    return <polygon key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill={picked ? 'rgba(255,224,130,0.35)' : 'rgba(120,144,156,0.25)'} stroke={picked ? '#ffe082' : '#546e7a'} strokeWidth={picked ? 4 : 2} />;
                   }
                   if (obj.type === 'flight') {
                     const corners = flightCorners(obj, drawScale);
@@ -1491,7 +1578,7 @@ export default function FloorPlanWorkspace({
                     const end = { x: (corners[2].x + corners[3].x) / 2, y: (corners[2].y + corners[3].y) / 2 };
                     return (
                       <g key={obj.id}>
-                        <polygon points={corners.map((point) => `${point.x},${point.y}`).join(' ')} fill="rgba(25,118,210,0.12)" stroke={marked ? '#1565c0' : '#1976d2'} strokeWidth={2} />
+                        <polygon points={corners.map((point) => `${point.x},${point.y}`).join(' ')} fill={picked ? 'rgba(255,224,130,0.28)' : 'rgba(25,118,210,0.12)'} stroke={picked ? '#ffe082' : '#1976d2'} strokeWidth={picked ? 4 : 2} />
                         {treadLines(obj, drawScale).map((line, index) => (
                           <line key={index} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} stroke="#90a4ae" strokeWidth={1} style={{ pointerEvents: 'none' }} />
                         ))}
@@ -1507,9 +1594,9 @@ export default function FloorPlanWorkspace({
                   if (obj.type === 'rail' && obj.points) {
                     return (
                       <g key={obj.id}>
-                        <polyline points={railStroke(obj.points, obj.segments).map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : marked ? '#6a1b9a' : '#4a148c'} strokeWidth={eraseHover ? 6 : 4} />
+                        <polyline points={railStroke(obj.points, obj.segments).map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : '#4a148c'} strokeWidth={picked || eraseHover ? 7 : 4} />
                         {obj.points.map((point, index) => (
-                          <circle key={index} cx={point.x} cy={point.y} r={selectedId === obj.id ? 5 : 3} fill={point.snap?.kind === 'missing' ? '#c62828' : '#4a148c'} />
+                          <circle key={index} cx={point.x} cy={point.y} r={selectedId === obj.id && selectedPoint === index ? 7 : picked ? 5 : 3} fill={point.snap?.kind === 'missing' ? '#c62828' : picked ? '#ffe082' : '#4a148c'} />
                         ))}
                       </g>
                     );
@@ -1520,7 +1607,7 @@ export default function FloorPlanWorkspace({
                     const fill = obj.kind === 'waterfall' ? 'rgba(0,137,123,0.35)' : 'rgba(25,118,210,0.35)';
                     return (
                       <g key={obj.id}>
-                        <rect x={(obj.x || 0) - half} y={(obj.y || 0) - half} width={half * 2} height={half * 2} fill={fill} stroke={marked ? '#e65100' : '#0d47a1'} strokeWidth={marked ? 3 : 1.5} />
+                        <rect x={(obj.x || 0) - half} y={(obj.y || 0) - half} width={half * 2} height={half * 2} fill={picked ? 'rgba(255,224,130,0.55)' : fill} stroke={picked ? '#ffe082' : '#0d47a1'} strokeWidth={picked ? 4 : 1.5} />
                         <text x={(obj.x || 0) + half + 4} y={(obj.y || 0) - 2} fontSize={13} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
                           {obj.name || 'Post'}
                         </text>
@@ -1531,10 +1618,10 @@ export default function FloorPlanWorkspace({
                     );
                   }
                   if (obj.type === 'fitting') {
-                    return <rect key={obj.id} x={(obj.x || 0) - 6} y={(obj.y || 0) - 6} width={12} height={12} transform={`rotate(45 ${obj.x} ${obj.y})`} fill={marked ? '#e65100' : '#6d4c41'} />;
+                    return <rect key={obj.id} x={(obj.x || 0) - 6} y={(obj.y || 0) - 6} width={12} height={12} transform={`rotate(45 ${obj.x} ${obj.y})`} fill={eraseHover ? '#c62828' : picked ? '#ffe082' : '#6d4c41'} />;
                   }
                   if (obj.type === 'mountEdge' && obj.a && obj.b) {
-                    return <line key={obj.id} x1={obj.a.x} y1={obj.a.y} x2={obj.b.x} y2={obj.b.y} stroke={eraseHover ? '#c62828' : '#ef6c00'} strokeWidth={eraseHover ? 5 : 3} />;
+                    return <line key={obj.id} x1={obj.a.x} y1={obj.a.y} x2={obj.b.x} y2={obj.b.y} stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : '#ef6c00'} strokeWidth={picked || eraseHover ? 5 : 3} />;
                   }
                   return null;
                 })}
@@ -1662,7 +1749,7 @@ export default function FloorPlanWorkspace({
                 return;
               }
               setCalibration({ a: calPoints[0], b: calPoints[1], inches });
-              setDirty(true);
+              markEdit();
               setCalOpen(false);
               setCalPoints([]);
               setCalText('');
