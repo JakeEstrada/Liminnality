@@ -58,6 +58,7 @@ type Point = { x: number; y: number };
 type Tool =
   | 'select'
   | 'pan'
+  | 'erase'
   | 'wall'
   | 'landing'
   | 'flight'
@@ -90,17 +91,30 @@ type RailDraft = {
   dragging: boolean;
 };
 
-const DRAW_TOOLS: Array<{ id: Tool; label: string }> = [
-  { id: 'select', label: 'Select' },
+const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
+  { id: 'select', label: 'Select', key: 'Space' },
+  { id: 'erase', label: 'Eraser', key: 'E' },
+  { id: 'wall', label: 'Line', key: 'L' },
+  { id: 'landing', label: 'Landing', key: 'R' },
   { id: 'newel', label: 'Posts' },
   { id: 'rail', label: 'Railing' },
-  { id: 'mountEdge', label: 'Mounting edge' },
-  { id: 'calibrate', label: 'Calibrate' },
-  { id: 'wall', label: 'Wall' },
-  { id: 'landing', label: 'Landing' },
   { id: 'flight', label: 'Stair' },
+  { id: 'mountEdge', label: 'Mounting edge' },
+  { id: 'calibrate', label: 'Tape', key: 'T' },
   { id: 'fitting', label: 'Fitting' },
+  { id: 'pan', label: 'Pan', key: 'H' },
 ];
+
+const TOOL_KEYS: Record<string, Tool> = {
+  e: 'erase',
+  l: 'wall',
+  r: 'landing',
+  m: 'select',
+  h: 'pan',
+  t: 'calibrate',
+};
+
+const ERASE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><path d="M5 18 L14 7 L24 15 L15 26 H7 Z" fill="#f48fb1" stroke="#880e4f" stroke-width="1.6"/></svg>')}") 5 22, cell`;
 
 function uid() {
   return crypto.randomUUID();
@@ -280,6 +294,7 @@ export default function FloorPlanWorkspace({
   const objectsRef = useRef(objects);
   const pastRef = useRef<PlanObject[][]>([]);
   const dragRef = useRef<{ kind: string; id?: string; index?: number; last: Point; view?: typeof view } | null>(null);
+  const erasedRef = useRef<Set<string>>(new Set());
   const ignoreClick = useRef(false);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -472,11 +487,13 @@ export default function FloorPlanWorkspace({
   }
 
   function chooseTool(next: Tool) {
+    if (next === tool) return;
     setTool(next);
     setRailDraft(null);
     setWallDraft(null);
     setRubber(null);
     setCalPoints([]);
+    if (next === 'erase') setSelectedId(null);
     if (next === 'newel') {
       setSelectedId(null);
       setPostDraft((current) => ({
@@ -680,11 +697,30 @@ export default function FloorPlanWorkspace({
     return null;
   }
 
+  function eraseAt(pt: Point) {
+    const hit = hitTest(pt);
+    if (!hit || erasedRef.current.has(hit.id)) return;
+    const record = erasedRef.current.size === 0;
+    erasedRef.current.add(hit.id);
+    const next = omitObject(objectsRef.current, hit.id)
+      .filter((obj) => !(obj.type === 'fitting' && obj.railId === hit.id));
+    mutate(next, record);
+    setSelectedId((current) => (current === hit.id ? null : current));
+    setSelectedPoint(null);
+  }
+
   function onPointerDown(event: React.PointerEvent<SVGSVGElement>) {
     if (!svgRef.current || event.button === 2) return;
     const pt = planPoint(event, svgRef.current);
     if (event.button === 1 || tool === 'pan') {
       dragRef.current = { kind: 'pan', last: { x: event.clientX, y: event.clientY } };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (tool === 'erase') {
+      erasedRef.current = new Set();
+      eraseAt(pt);
+      dragRef.current = { kind: 'erase', last: pt };
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
@@ -732,6 +768,10 @@ export default function FloorPlanWorkspace({
     const pt = planPoint(event, svgRef.current);
     setCursor(pt);
     const drag = dragRef.current;
+    if (drag?.kind === 'erase') {
+      eraseAt(pt);
+      return;
+    }
     if (drag?.kind === 'pan') {
       const svg = svgRef.current;
       const rect = svg.getBoundingClientRect();
@@ -786,7 +826,8 @@ export default function FloorPlanWorkspace({
   }
 
   function onPointerUp(event: React.PointerEvent<SVGSVGElement>) {
-    if (dragRef.current?.kind === 'object' || dragRef.current?.kind === 'point') ignoreClick.current = true;
+    if (dragRef.current?.kind === 'erase') erasedRef.current = new Set();
+    if (dragRef.current?.kind === 'object' || dragRef.current?.kind === 'point' || dragRef.current?.kind === 'erase') ignoreClick.current = true;
     const pt = svgRef.current ? planPoint(event, svgRef.current) : null;
     if (railRef.current?.dragging && pt) {
       const at = snapped(pt);
@@ -1074,8 +1115,8 @@ export default function FloorPlanWorkspace({
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      const tag = (event.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, button, [role="button"], [role="listbox"], [role="option"], [contenteditable="true"]')) return;
       if (event.key === 'Escape') {
         actionsRef.current.chooseTool('select');
       } else if (event.key === 'Enter') {
@@ -1087,6 +1128,13 @@ export default function FloorPlanWorkspace({
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         actionsRef.current.undo();
         event.preventDefault();
+      } else if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat) {
+        const key = event.key === ' ' ? ' ' : event.key.toLowerCase();
+        const next = key === ' ' ? 'select' : TOOL_KEYS[key];
+        if (next) {
+          actionsRef.current.chooseTool(next);
+          event.preventDefault();
+        }
       }
     }
     window.addEventListener('keydown', onKey);
@@ -1113,6 +1161,8 @@ export default function FloorPlanWorkspace({
     }
     navigate(floorPlanPagePath(jobId, location.pathname));
   }
+
+  const eraseHoverId = tool === 'erase' && cursor ? hitTest(cursor)?.id || null : null;
 
   const layout = (
     <Box
@@ -1223,9 +1273,11 @@ export default function FloorPlanWorkspace({
             label="Tool"
             value={DRAW_TOOLS.some((item) => item.id === tool) ? tool : 'select'}
             onChange={(event) => chooseTool(event.target.value as Tool)}
-            sx={{ width: 170 }}
+            sx={{ width: 190 }}
           >
-            {DRAW_TOOLS.map((item) => <MenuItem key={item.id} value={item.id}>{item.label}</MenuItem>)}
+            {DRAW_TOOLS.map((item) => (
+              <MenuItem key={item.id} value={item.id}>{item.key ? `${item.label}  ${item.key}` : item.label}</MenuItem>
+            ))}
           </TextField>
           {bg && bg.pages > 1 && (
             <TextField
@@ -1246,7 +1298,15 @@ export default function FloorPlanWorkspace({
           )}
           <Typography variant="caption" color="text.secondary">
             {scale ? 'Scaled' : 'Not scaled'}
-            {tool === 'select' ? ' · Drag empty space to pan' : ''}
+            {tool === 'erase' ? ' · Click or drag across a line, post, or landing you are not using' : ''}
+            {tool === 'wall' ? ' · Click each point. Enter or double-click finishes the line' : ''}
+            {tool === 'select' ? ' · Drag to move. Drag empty space to pan' : ''}
+            {tool === 'landing' ? ' · Drag a rectangle' : ''}
+            {tool === 'calibrate' ? ' · Click two points, then type the distance' : ''}
+            {tool === 'pan' ? ' · Drag to look around' : ''}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" sx={{ flexBasis: '100%' }}>
+            Space select · L line · R landing · E erase · M move · T tape · H pan · scroll to zoom
           </Typography>
         </Box>
       )}
@@ -1297,7 +1357,7 @@ export default function FloorPlanWorkspace({
                 width="100%"
                 height="100%"
                 tabIndex={0}
-                style={{ touchAction: 'none', cursor: tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
+                style={{ touchAction: 'none', cursor: tool === 'erase' ? ERASE_CURSOR : tool === 'pan' ? 'grab' : tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
@@ -1333,9 +1393,10 @@ export default function FloorPlanWorkspace({
                   />
                 ))}
                 {objects.map((obj) => {
-                  const marked = highlight.includes(obj.id) || selectedId === obj.id;
+                  const eraseHover = eraseHoverId === obj.id;
+                  const marked = highlight.includes(obj.id) || selectedId === obj.id || eraseHover;
                   if (obj.type === 'wall' && obj.points) {
-                    return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={marked ? '#1565c0' : '#455a64'} strokeWidth={3} />;
+                    return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : marked ? '#1565c0' : '#455a64'} strokeWidth={eraseHover ? 5 : 3} />;
                   }
                   if (obj.type === 'landing' && obj.points) {
                     return <polygon key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="rgba(120,144,156,0.25)" stroke={marked ? '#1565c0' : '#546e7a'} strokeWidth={2} />;
@@ -1389,7 +1450,7 @@ export default function FloorPlanWorkspace({
                     return <rect key={obj.id} x={(obj.x || 0) - 6} y={(obj.y || 0) - 6} width={12} height={12} transform={`rotate(45 ${obj.x} ${obj.y})`} fill={marked ? '#e65100' : '#6d4c41'} />;
                   }
                   if (obj.type === 'mountEdge' && obj.a && obj.b) {
-                    return <line key={obj.id} x1={obj.a.x} y1={obj.a.y} x2={obj.b.x} y2={obj.b.y} stroke="#ef6c00" strokeWidth={3} />;
+                    return <line key={obj.id} x1={obj.a.x} y1={obj.a.y} x2={obj.b.x} y2={obj.b.y} stroke={eraseHover ? '#c62828' : '#ef6c00'} strokeWidth={eraseHover ? 5 : 3} />;
                   }
                   return null;
                 })}
@@ -1407,6 +1468,17 @@ export default function FloorPlanWorkspace({
                 )}
                 {wallDraft && wallDraft.length > 0 && (
                   <polyline points={wallDraft.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke="#455a64" strokeDasharray="4 3" strokeWidth={2} />
+                )}
+                {tool === 'wall' && wallDraft && wallDraft.length > 0 && cursor && (
+                  <line
+                    x1={wallDraft[wallDraft.length - 1].x}
+                    y1={wallDraft[wallDraft.length - 1].y}
+                    x2={cursor.x}
+                    y2={cursor.y}
+                    stroke="#455a64"
+                    strokeDasharray="4 3"
+                    strokeWidth={2}
+                  />
                 )}
                 {rubber && (
                   rubber.kind === 'mountEdge'
