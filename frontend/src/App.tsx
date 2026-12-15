@@ -49,6 +49,7 @@ import CalendarBenchPrintPage from './pages/CalendarBenchPrintPage';
 import CalendarMonthsPrintPage from './pages/CalendarMonthsPrintPage';
 import FinanceHubPage from './pages/FinanceHubPage';
 import TakeoffSheetPage from './pages/TakeoffSheetPage';
+import FloorPlansPage from './pages/FloorPlansPage';
 import VendorsPage from './pages/VendorsPage';
 import MessagePage from './pages/MessagePage';
 import RfidPage from './pages/RfidPage';
@@ -189,6 +190,14 @@ function App(): JSX.Element | null {
           element={
             <ProtectedRoute>
               <CalendarMonthsPrintPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/floor-plans"
+          element={
+            <ProtectedRoute>
+              <FloorPlansPage />
             </ProtectedRoute>
           }
         />

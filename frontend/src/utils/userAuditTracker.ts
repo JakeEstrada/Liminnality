@@ -16,6 +16,7 @@ const PATH_LABELS: Record<string, string> = {
   '/rfid-timesheets': 'Payroll',
   '/commission-logs': 'Commission Logs',
   '/takeoff-sheet': 'Take Off Sheet',
+  '/floor-plans': 'Floor Plans',
   '/vendors': 'Vendors',
   '/users': 'Users',
   '/archive': 'Job Archive',

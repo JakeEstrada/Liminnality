@@ -4,7 +4,7 @@
  */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import InfoTip from '../common/InfoTip';
-import FloorPlanWorkspace from '../../floorPlan/FloorPlanWorkspace';
+import FloorPlanWorkspace, { floorPlanPagePath } from '../../floorPlan/FloorPlanWorkspace';
 import { Link as RouterLink, useLocation } from 'react-router-dom';
 import {
   Dialog,
@@ -1478,6 +1478,16 @@ function JobDetailModal({
               <Divider orientation="vertical" flexItem sx={{ my: 0.5 }} />
             </>
           ) : null}
+          <Button
+            size="small"
+            variant="text"
+            component={RouterLink}
+            to={floorPlanPagePath(String(job._id), isShopDisplay ? '/pipeline-view' : location.pathname)}
+            sx={HEADER_LINK_SX}
+          >
+            Floor plans
+          </Button>
+          <Divider orientation="vertical" flexItem sx={{ my: 0.5 }} />
           <Button
             size="small"
             variant="text"

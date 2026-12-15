@@ -1,8 +1,9 @@
 /**
- * Floor plan editor inside the job modal.
+ * Floor plan editor. The job modal embeds it; /floor-plans opens the same editor full page.
  * Geometry is saved on the job. Hardware quantities come from the shared engine.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import type { HardwareRule, HardwareSheet, PlanObject } from '@paarth/floor-plan-engine';
 import {
   buildHardwareSheet,
@@ -31,7 +32,6 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
-  IconButton,
   MenuItem,
   Switch,
   TextField,
@@ -39,12 +39,20 @@ import {
   ToggleButtonGroup,
   Typography,
 } from '@mui/material';
-import { CloseFullscreen, OpenInFull, Undo } from '@mui/icons-material';
+import { OpenInFull, Undo } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import api from '../utils/axios';
 import { useAuth } from '../context/AuthContext';
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
+
+let floorPlanSave: Promise<void> = Promise.resolve();
+
+function trackFloorPlanSave<T>(work: Promise<T>): Promise<T> {
+  const settled = work.then(() => undefined, () => undefined);
+  floorPlanSave = floorPlanSave.then(() => settled);
+  return work;
+}
 
 type Point = { x: number; y: number };
 type Tool =
@@ -206,7 +214,27 @@ function esc(value: unknown) {
   ));
 }
 
-export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title?: string } }) {
+const FLOOR_PLAN_RETURN_PATHS = ['/pipeline', '/pipeline-view', '/completed-jobs'];
+
+export function floorPlanPagePath(jobId: string, fromPathname: string) {
+  const from = FLOOR_PLAN_RETURN_PATHS.includes(fromPathname) ? fromPathname : '/pipeline';
+  return `/floor-plans?${new URLSearchParams({ jobId, from }).toString()}`;
+}
+
+export function floorPlanReturnHref(jobId: string, from: string | null) {
+  const path = from && FLOOR_PLAN_RETURN_PATHS.includes(from) ? from : '/pipeline';
+  return `${path}?${new URLSearchParams({ jobId, tab: 'floorPlans' }).toString()}`;
+}
+
+export default function FloorPlanWorkspace({
+  job,
+  fullPage = false,
+}: {
+  job: { _id?: string; title?: string };
+  fullPage?: boolean;
+}) {
+  const navigate = useNavigate();
+  const location = useLocation();
   const { user, isAdmin } = useAuth();
   const canEditRules = Boolean(isAdmin() || user?.role === 'manager');
   const jobId = job?._id;
@@ -219,7 +247,6 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
   const [background, setBackground] = useState<PlanRecord['background']>(null);
   const [scope, setScope] = useState<'plan' | 'job'>('plan');
   const [tool, setTool] = useState<Tool>('select');
-  const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -269,6 +296,8 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
     let cancelled = false;
     (async () => {
       try {
+        await floorPlanSave;
+        if (cancelled) return;
         const [planRes, ruleRes] = await Promise.all([
           api.get(`/jobs/${jobId}/floor-plans`),
           api.get('/jobs/floor-plan-rules'),
@@ -319,12 +348,12 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
     const handle = setTimeout(async () => {
       setSaving(true);
       try {
-        const response = await api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
+        const response = await trackFloorPlanSave(api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
           name,
           calibration,
           objects: objectsRef.current,
           background,
-        });
+        }));
         setPlans((prev) => prev.map((plan) => (plan.id === planId ? response.data.plan : plan)));
         setDirty(false);
       } catch (error) {
@@ -335,6 +364,26 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
     }, 500);
     return () => clearTimeout(handle);
   }, [dirty, objects, calibration, name, background, activeId, jobId]);
+
+  const draftRef = useRef({
+    dirty: false,
+    jobId: '' as string | undefined,
+    activeId: null as string | null,
+    name: '',
+    calibration: null as PlanRecord['calibration'],
+    background: null as PlanRecord['background'],
+  });
+  draftRef.current = { dirty, jobId, activeId, name, calibration, background };
+  useEffect(() => () => {
+    const draft = draftRef.current;
+    if (!draft.dirty || !draft.jobId || !draft.activeId) return;
+    trackFloorPlanSave(api.patch(`/jobs/${draft.jobId}/floor-plans/${draft.activeId}`, {
+      name: draft.name,
+      calibration: draft.calibration,
+      objects: objectsRef.current,
+      background: draft.background,
+    })).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -447,12 +496,12 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
 
   async function persist(planId: string) {
     if (!jobId || !planId) return;
-    const response = await api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
+    const response = await trackFloorPlanSave(api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
       name,
       calibration,
       objects: objectsRef.current,
       background,
-    });
+    }));
     setPlans((prev) => prev.map((plan) => (plan.id === planId ? response.data.plan : plan)));
     setDirty(false);
   }
@@ -1050,11 +1099,30 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
     const onWheel = (event: WheelEvent) => zoomRef.current(event);
     svg.addEventListener('wheel', onWheel, { passive: false });
     return () => svg.removeEventListener('wheel', onWheel);
-  }, [activeId, expanded]);
+  }, [activeId, fullPage]);
+
+  async function openFullPage() {
+    if (!jobId) return;
+    if (dirty && activeId) {
+      try {
+        await persist(activeId);
+      } catch (error) {
+        toast.error(error?.response?.data?.error || 'Could not save the floor plan');
+        return;
+      }
+    }
+    navigate(floorPlanPagePath(jobId, location.pathname));
+  }
 
   const layout = (
     <Box
-      sx={{ height: expanded ? '100%' : 680, display: 'flex', flexDirection: 'column', minHeight: 0 }}
+      sx={{
+        height: fullPage ? '100%' : 680,
+        flex: fullPage ? 1 : undefined,
+        display: 'flex',
+        flexDirection: 'column',
+        minHeight: 0,
+      }}
       tabIndex={-1}
     >
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center', mb: 1 }}>
@@ -1134,9 +1202,11 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
             Hardware rules
           </Button>
         )}
-        <IconButton size="small" title={expanded ? 'Close full screen' : 'Full screen'} onClick={() => setExpanded((value) => !value)}>
-          {expanded ? <CloseFullscreen /> : <OpenInFull />}
-        </IconButton>
+        {!fullPage && (
+          <Button size="small" startIcon={<OpenInFull />} onClick={openFullPage}>
+            Full page
+          </Button>
+        )}
       </Box>
 
       {!activePlan && !loading && (
@@ -1484,13 +1554,6 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
     </Box>
   );
 
-  if (expanded) {
-    return (
-      <Dialog fullScreen open onClose={() => setExpanded(false)}>
-        <Box sx={{ height: '100%', p: 1.5, boxSizing: 'border-box' }}>{layout}</Box>
-      </Dialog>
-    );
-  }
   return layout;
 }
 

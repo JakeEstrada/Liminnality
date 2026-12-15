@@ -36,7 +36,7 @@ import {
 import axios from 'axios';
 import { formatMoney } from '../utils/paymentSchedule';
 import toast from 'react-hot-toast';
-import JobDetailModal from '../components/jobs/JobDetailModal';
+import JobDetailModal, { JOB_MODAL_TAB } from '../components/jobs/JobDetailModal';
 import { useAuth } from '../context/AuthContext';
 import { useShopViewSensitive } from '../hooks/useShopViewSensitive';
 import { useTenantRealtimeRefresh } from '../hooks/useSocketSubscription';
@@ -53,6 +53,7 @@ function CompletedJobsPage() {
   const [completedJobs, setCompletedJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedJobId, setSelectedJobId] = useState(null);
+  const [jobModalInitialTab, setJobModalInitialTab] = useState<keyof typeof JOB_MODAL_TAB>('overview');
   const [contextMenu, setContextMenu] = useState(null);
   const [contextMenuJob, setContextMenuJob] = useState(null);
   const [editingCloseDateJob, setEditingCloseDateJob] = useState(null);
@@ -72,9 +73,14 @@ function CompletedJobsPage() {
   useEffect(() => {
     const jobIdFromUrl = searchParams.get('jobId');
     if (!jobIdFromUrl) return;
+    const tab = searchParams.get('tab');
+    if (tab && Object.prototype.hasOwnProperty.call(JOB_MODAL_TAB, tab)) {
+      setJobModalInitialTab(tab as keyof typeof JOB_MODAL_TAB);
+    }
     setSelectedJobId(jobIdFromUrl);
     const next = new URLSearchParams(searchParams);
     next.delete('jobId');
+    next.delete('tab');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
 
@@ -349,7 +355,11 @@ function CompletedJobsPage() {
         <JobDetailModal
           jobId={selectedJobId}
           open={!!selectedJobId}
-          onClose={() => setSelectedJobId(null)}
+          initialTab={jobModalInitialTab}
+          onClose={() => {
+            setSelectedJobId(null);
+            setJobModalInitialTab('overview');
+          }}
           onJobUpdate={handleJobUpdate}
           onJobDataChanged={handleJobDataChanged}
           onJobDelete={handleJobDelete}

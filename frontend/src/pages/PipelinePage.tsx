@@ -227,9 +227,12 @@ function PipelinePage({ tvMode = false, externalViewControls = false }) {
   useEffect(() => {
     const jobIdFromUrl = searchParams.get('jobId');
     if (!jobIdFromUrl) return;
+    const tab = searchParams.get('tab');
+    if (tab && tab in JOB_MODAL_TAB) setJobModalInitialTab(JOB_MODAL_TAB[tab]);
     setSelectedJobId(jobIdFromUrl);
     const next = new URLSearchParams(searchParams);
     next.delete('jobId');
+    next.delete('tab');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
 

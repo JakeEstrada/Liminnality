@@ -142,6 +142,11 @@ Every route-level page in `frontend/src/pages/`. Each source file has a matching
 - **Purpose:** Field takeoff form — room rows, fractions, double-height rows (including the first), link to job for customer/address autofill.
 - **APIs:** `GET /jobs/:id` when job selected; form persisted in localStorage.
 
+### FloorPlansPage.tsx
+- **Route:** `/floor-plans?jobId=`
+- **Purpose:** Full-page floor plan editor for one job, without the job window or sidebar. Opened from the job header or the Floor Plans tab. Back returns to that job on the Floor Plans tab.
+- **APIs:** `GET /jobs/:id`, floor plan routes under `/jobs/:id/floor-plans`
+
 ### UsersPage.tsx 👤
 - **Route:** `/users`
 - **Purpose:** Admin user management — roles, phones, active flag.
@@ -219,6 +224,7 @@ Every route-level page in `frontend/src/pages/`. Each source file has a matching
 | `/payroll` | PayrollPage |
 | `/commission-logs` | CommissionLogsPage |
 | `/takeoff-sheet` | TakeoffSheetPage |
+| `/floor-plans` | FloorPlansPage |
 | `/users` | UsersPage |
 | `/account-settings` | AccountSettingsPage |
 | `/archive` | JobArchivePage |
