@@ -12,8 +12,8 @@ import {
   drawPxPerInch,
   flightCorners,
   formatInches,
+  HARDWARE_KEYS,
   mountingEdgeSegments,
-  matchHardwareKey,
   omitObject,
   parseDistanceToInches,
   pxPerInch,
@@ -202,7 +202,7 @@ function railStroke(
 function displayHalf(post: PlanObject, scale: number | null) {
   const side = Number(post.footprint?.w);
   if (scale && side > 0) return (side / 2) * scale;
-  return 18;
+  return 11;
 }
 
 function moveObject(objects: PlanObject[], id: string, dx: number, dy: number) {
@@ -307,6 +307,8 @@ export default function FloorPlanWorkspace({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editAt, setEditAt] = useState({ x: 8, y: 8 });
   const [selectedPoint, setSelectedPoint] = useState<number | null>(null);
   const [highlight, setHighlight] = useState<string[]>([]);
   const [cursor, setCursor] = useState<Point | null>(null);
@@ -755,10 +757,12 @@ export default function FloorPlanWorkspace({
     const y = post.y || 0;
     const name = String(post.name || 'Post');
     const textWidth = Math.max(name.length, 12) * 8 + 16;
+    const lines = (post.hardware || []).filter((line) => line.qty > 0 && line.code).length;
+    const bottom = y + 6 + lines * 16;
     return pt.x >= x - half - pad
       && pt.x <= x + half + textWidth + pad
       && pt.y >= y - half - pad - 8
-      && pt.y <= y + Math.max(half, 18) + pad;
+      && pt.y <= Math.max(y + half, bottom) + pad;
   }
 
   function hitTest(pt: Point) {
@@ -826,8 +830,29 @@ export default function FloorPlanWorkspace({
     setSelectedPoint(null);
   }
 
+  function onContextMenu(event: React.MouseEvent<SVGSVGElement>) {
+    event.preventDefault();
+    if (!svgRef.current) return;
+    const hit = hitTest(planPoint(event, svgRef.current));
+    if (!hit || hit.type !== 'post') {
+      setEditingId(null);
+      return;
+    }
+    const host = event.currentTarget.parentElement?.getBoundingClientRect();
+    const left = host ? event.clientX - host.left : 8;
+    const top = host ? event.clientY - host.top : 8;
+    setEditAt({
+      x: Math.max(8, Math.min(left, (host?.width || 360) - 268)),
+      y: Math.max(8, Math.min(top, (host?.height || 360) - 220)),
+    });
+    setSelectedId(hit.id);
+    setHighlight([hit.id]);
+    setEditingId(hit.id);
+  }
+
   function onPointerDown(event: React.PointerEvent<SVGSVGElement>) {
     if (!svgRef.current || event.button === 2) return;
+    setEditingId(null);
     event.currentTarget.focus();
     const pt = planPoint(event, svgRef.current);
     if (event.button === 1 || tool === 'pan') {
@@ -1285,6 +1310,7 @@ export default function FloorPlanWorkspace({
   }
 
   const selected = objects.find((obj) => obj.id === selectedId) || null;
+  const editingPost = objects.find((obj) => obj.id === editingId && obj.type === 'post') || null;
   const previewPost = cursor && tool === 'newel' && selected?.type !== 'post'
     ? {
       id: 'preview',
@@ -1426,8 +1452,13 @@ export default function FloorPlanWorkspace({
                 bgcolor: background ? '#111' : '#fafafa',
               }}
             >
-              {selected?.type === 'post' && (
-                <PostComposition post={selected} onChange={updateSelected} />
+              {editingPost && (
+                <PostComposition
+                  post={editingPost}
+                  onChange={updateSelected}
+                  x={editAt.x}
+                  y={editAt.y}
+                />
               )}
               <Typography
                 variant="caption"
@@ -1446,6 +1477,7 @@ export default function FloorPlanWorkspace({
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
                 onClick={onClick}
+                onContextMenu={onContextMenu}
                 onDoubleClick={() => {
                   if (tool === 'rail') finishRail(false);
                   if (tool === 'wall') finishWall(true);
@@ -1515,18 +1547,26 @@ export default function FloorPlanWorkspace({
                     );
                   }
                   if (obj.type === 'post') {
-                    const mount = resolvedMount(obj, livePlan);
                     const half = displayHalf(obj, scale);
                     const fill = obj.kind === 'waterfall' ? 'rgba(0,137,123,0.35)' : 'rgba(25,118,210,0.35)';
+                    const labelX = (obj.x || 0) + half + 4;
+                    const hardware = (obj.hardware || []).filter((line) => line.qty > 0 && line.code);
                     return (
                       <g key={obj.id}>
-                        <rect x={(obj.x || 0) - half} y={(obj.y || 0) - half} width={half * 2} height={half * 2} fill={picked ? 'rgba(255,224,130,0.55)' : fill} stroke={picked ? '#ffe082' : '#0d47a1'} strokeWidth={picked ? 4 : 1.5} />
-                        <text x={(obj.x || 0) + half + 4} y={(obj.y || 0) - 2} fontSize={13} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
+                        <rect x={(obj.x || 0) - half} y={(obj.y || 0) - half} width={half * 2} height={half * 2} fill={picked ? 'rgba(255,224,130,0.55)' : fill} stroke={picked ? '#ffe082' : '#0d47a1'} strokeWidth={picked ? 3 : 1.25} />
+                        <text x={labelX} y={(obj.y || 0) - 1} fontSize={11} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
                           {obj.model ? `${obj.name || 'Post'} · ${obj.model}` : (obj.name || 'Post')}
                         </text>
-                        <text x={(obj.x || 0) + half + 4} y={(obj.y || 0) + 12} fontSize={11} fill="#333" stroke="#fff" strokeWidth={3} paintOrder="stroke">
-                          {mount.mount === 'manual' ? 'Choose mount' : mount.mount === 'side' ? 'Side mount' : 'Top mount'}
-                        </text>
+                        {hardware.map((line, index) => {
+                          const boxY = (obj.y || 0) + 6 + index * 16;
+                          const boxW = Math.max(52, (`${line.qty} ${line.code}`).length * 7 + 10);
+                          return (
+                            <g key={`${line.code}-${index}`}>
+                              <rect x={labelX} y={boxY} width={boxW} height={14} fill="#fff" stroke="#111" strokeWidth={1} />
+                              <text x={labelX + 4} y={boxY + 11} fontSize={10} fill="#111">{line.qty} {line.code}</text>
+                            </g>
+                          );
+                        })}
                       </g>
                     );
                   }
@@ -1728,27 +1768,6 @@ export default function FloorPlanWorkspace({
   return layout;
 }
 
-function formatHardware(lines?: Array<{ code: string; qty: number }>) {
-  return (lines || []).filter((line) => line.qty > 0 && line.code).map((line) => `${line.qty} ${line.code}`).join(', ');
-}
-
-function readHardware(text: string) {
-  return text.split(',').map((part) => {
-    const match = part.trim().match(/^(\d+(?:\.\d+)?)\s+(\S(?:.*\S)?)$/);
-    if (!match) return null;
-    const qty = Number(match[1]);
-    const raw = match[2].trim();
-    if (!(qty > 0) || !raw) return null;
-    const key = matchHardwareKey(raw);
-    return {
-      qty,
-      code: key ? key.code : raw.slice(0, 40),
-      description: key?.description || '',
-      unknown: !key,
-    };
-  }).filter((line): line is { qty: number; code: string; description: string; unknown: boolean } => Boolean(line));
-}
-
 function UploadPlanButton({ onUpload }: { onUpload: (file: File | null) => void }) {
   return (
     <Button component="label" variant="contained">
@@ -1798,41 +1817,80 @@ function PlanStart({
 function PostComposition({
   post,
   onChange,
+  x,
+  y,
 }: {
   post: PlanObject;
   onChange: (patch: Partial<PlanObject>) => void;
+  x: number;
+  y: number;
 }) {
   const [postId, setPostId] = useState(post.id);
-  const [text, setText] = useState(() => formatHardware(post.hardware));
+  const [rows, setRows] = useState<Array<{ code: string; qty: number }>>(() => post.hardware?.length ? post.hardware.map((line) => ({ code: line.code, qty: line.qty })) : []);
   if (post.id !== postId) {
     setPostId(post.id);
-    setText(formatHardware(post.hardware));
+    setRows(post.hardware?.length ? post.hardware.map((line) => ({ code: line.code, qty: line.qty })) : []);
   }
-  const lines = readHardware(text);
+  function commit(next: Array<{ code: string; qty: number }>) {
+    setRows(next);
+    onChange({ hardware: next.filter((line) => line.code && line.qty > 0) });
+  }
   return (
     <Box
-      sx={{ position: 'absolute', top: 8, left: 8, zIndex: 2, width: 320, p: 1.25, bgcolor: 'background.paper', borderRadius: 1, boxShadow: 3 }}
+      sx={{ position: 'absolute', left: x, top: y, zIndex: 3, width: 260, maxHeight: '70%', overflow: 'auto', bgcolor: '#fff', border: '1px solid #111', boxShadow: 3 }}
       onPointerDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.preventDefault()}
     >
-      <TextField size="small" label="Post" value={post.name || ''} onChange={(event) => onChange({ name: event.target.value.slice(0, 40) })} fullWidth sx={{ mb: 1 }} />
-      <TextField size="small" label="Type" placeholder="SC-9" value={post.model || ''} onChange={(event) => onChange({ model: event.target.value.slice(0, 80) })} fullWidth sx={{ mb: 1 }} />
-      <TextField
-        size="small"
-        label="Hardware"
-        placeholder="2 LB, 2 PW, 2 .5N"
-        value={text}
-        onChange={(event) => {
-          const next = event.target.value;
-          setText(next);
-          onChange({ hardware: readHardware(next).map((line) => ({ code: line.code, qty: line.qty })) });
-        }}
-        fullWidth
-      />
-      {lines.map((line) => (
-        <Typography key={`${line.code}-${line.qty}`} variant="caption" color={line.unknown ? 'warning.main' : 'text.secondary'} sx={{ display: 'block', mt: 0.5 }}>
-          {line.unknown ? `${line.qty} ${line.code}` : `${line.qty} ${line.code} · ${line.description}`}
-        </Typography>
+      <Box sx={{ px: 1, py: 0.75, borderBottom: '1px solid #111' }}>
+        <Typography variant="caption" sx={{ fontWeight: 700 }}>{post.name || 'Post'}</Typography>
+        <TextField
+          size="small"
+          placeholder="Type, such as SC-9"
+          value={post.model || ''}
+          onChange={(event) => onChange({ model: event.target.value.slice(0, 80) })}
+          fullWidth
+          variant="standard"
+          sx={{ mt: 0.25 }}
+        />
+      </Box>
+      {rows.map((row, index) => (
+        <Box key={`${post.id}-${index}`} sx={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid #111', minHeight: 36 }}>
+          <TextField
+            select
+            size="small"
+            value={row.qty}
+            onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, qty: Number(event.target.value) } : item)))}
+            variant="standard"
+            sx={{ width: 52, px: 0.5 }}
+          >
+            {Array.from({ length: 20 }, (_, count) => (
+              <MenuItem key={count + 1} value={count + 1}>{count + 1}</MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            value={row.code}
+            onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, code: event.target.value } : item)))}
+            variant="standard"
+            sx={{ flex: 1, px: 0.5 }}
+            SelectProps={{ renderValue: (value) => (value ? String(value) : 'Key') }}
+          >
+            <MenuItem value="">Key</MenuItem>
+            {HARDWARE_KEYS.map((item) => (
+              <MenuItem key={item.code} value={item.code}>{item.code} · {item.description}</MenuItem>
+            ))}
+          </TextField>
+          <Button size="small" onClick={() => commit(rows.filter((_, itemIndex) => itemIndex !== index))} sx={{ minWidth: 28, color: '#111' }}>×</Button>
+        </Box>
       ))}
+      <Button
+        fullWidth
+        onClick={() => commit([...rows, { code: '', qty: 1 }])}
+        sx={{ borderRadius: 0, color: '#111', justifyContent: 'flex-start', px: 1 }}
+      >
+        +
+      </Button>
     </Box>
   );
 }
