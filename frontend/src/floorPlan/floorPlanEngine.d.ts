@@ -14,6 +14,7 @@ export type PlanObject = {
   type: string;
   x?: number;
   y?: number;
+  name?: string;
   kind?: string;
   material?: string;
   model?: string;

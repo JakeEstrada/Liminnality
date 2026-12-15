@@ -80,6 +80,7 @@ function sanitizeObject(raw) {
     const mountMode = ['auto', 'top', 'side'].includes(raw.mountMode) ? raw.mountMode : 'auto';
     return {
       ...base,
+      name: String(raw.name || '').slice(0, 40),
       kind: raw.kind === 'waterfall' ? 'waterfall' : 'newel',
       material: raw.material === 'iron' ? 'iron' : 'wood',
       model: String(raw.model || '').slice(0, 80),

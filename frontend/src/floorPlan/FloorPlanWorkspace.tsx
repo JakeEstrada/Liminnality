@@ -82,22 +82,31 @@ type RailDraft = {
   dragging: boolean;
 };
 
-const TOOLS: Array<{ id: Tool; label: string }> = [
+const DRAW_TOOLS: Array<{ id: Tool; label: string }> = [
   { id: 'select', label: 'Select' },
-  { id: 'pan', label: 'Pan' },
+  { id: 'newel', label: 'Posts' },
+  { id: 'rail', label: 'Railing' },
+  { id: 'mountEdge', label: 'Mounting edge' },
+  { id: 'calibrate', label: 'Calibrate' },
   { id: 'wall', label: 'Wall' },
   { id: 'landing', label: 'Landing' },
-  { id: 'flight', label: 'Stair flight' },
-  { id: 'newel', label: 'Newel Posts' },
-  { id: 'waterfall', label: 'Waterfall Posts' },
-  { id: 'rail', label: 'Railing' },
-  { id: 'mountEdge', label: 'Mark mounting edge' },
+  { id: 'flight', label: 'Stair' },
   { id: 'fitting', label: 'Fitting' },
-  { id: 'calibrate', label: 'Calibrate' },
 ];
 
 function uid() {
   return crypto.randomUUID();
+}
+
+function nextPostLabel(objects: PlanObject[]) {
+  const used = new Set(
+    objects.filter((obj) => obj.type === 'post').map((obj) => (obj.name || '').trim()),
+  );
+  for (let index = 0; index < 26; index += 1) {
+    const label = `Post ${String.fromCharCode(65 + index)}`;
+    if (!used.has(label)) return label;
+  }
+  return `Post ${used.size + 1}`;
 }
 
 function planPoint(event: { clientX: number; clientY: number }, svg: SVGSVGElement) {
@@ -221,7 +230,14 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
   const [railDraft, setRailDraft] = useState<RailDraft | null>(null);
   const [wallDraft, setWallDraft] = useState<Point[] | null>(null);
   const [rubber, setRubber] = useState<{ kind: Tool; start: Point; current: Point } | null>(null);
-  const [postDraft, setPostDraft] = useState({ model: '', material: 'wood', w: '', d: '' });
+  const [postDraft, setPostDraft] = useState({
+    name: 'Post A',
+    kind: 'newel',
+    material: 'wood',
+    model: '',
+    w: '',
+    mountMode: 'auto',
+  });
   const [railProfile, setRailProfile] = useState('');
   const [fittingKind, setFittingKind] = useState('');
   const [view, setView] = useState({ x: -40, y: -40, w: 1400, h: 900 });
@@ -412,6 +428,13 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
     setWallDraft(null);
     setRubber(null);
     setCalPoints([]);
+    if (next === 'newel') {
+      setSelectedId(null);
+      setPostDraft((current) => ({
+        ...current,
+        name: nextPostLabel(objectsRef.current),
+      }));
+    }
   }
 
   async function createPlan() {
@@ -518,23 +541,25 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
     setWallDraft(null);
   }
 
-  function placePost(pt: Point, kind: 'newel' | 'waterfall') {
+  function placePost(pt: Point) {
     const w = Number(postDraft.w);
-    const d = Number(postDraft.d);
-    mutate([
-      ...objectsRef.current,
-      {
-        id: uid(),
-        type: 'post',
-        kind,
-        material: postDraft.material,
-        model: postDraft.model,
-        mountMode: 'auto',
-        x: pt.x,
-        y: pt.y,
-        footprint: { w: w > 0 ? w : null, d: d > 0 ? d : null },
-      },
-    ]);
+    const name = postDraft.name.trim() || nextPostLabel(objectsRef.current);
+    const placed = {
+      id: uid(),
+      type: 'post',
+      name,
+      kind: postDraft.kind === 'waterfall' ? 'waterfall' : 'newel',
+      material: postDraft.material,
+      model: postDraft.model,
+      mountMode: postDraft.mountMode || 'auto',
+      x: pt.x,
+      y: pt.y,
+      footprint: { w: w > 0 ? w : null, d: w > 0 ? w : null },
+    };
+    const next = [...objectsRef.current, placed];
+    mutate(next);
+    setPostDraft((current) => ({ ...current, name: nextPostLabel(next) }));
+    setSelectedId(null);
   }
 
   function removeSelected() {
@@ -630,8 +655,14 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
-    if (tool === 'select') {
+    if (tool === 'select' || tool === 'newel') {
       const hit = hitTest(pt);
+      if (!hit && tool === 'select') {
+        dragRef.current = { kind: 'pan', last: { x: event.clientX, y: event.clientY } };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
+      if (tool === 'newel' && hit?.type !== 'post') return;
       setSelectedId(hit?.id || null);
       setSelectedPoint(hit && 'pointIndex' in hit ? hit.pointIndex ?? null : null);
       if (hit) {
@@ -706,6 +737,7 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
   }
 
   function onPointerUp(event: React.PointerEvent<SVGSVGElement>) {
+    if (dragRef.current?.kind === 'object' || dragRef.current?.kind === 'point') ignoreClick.current = true;
     const pt = svgRef.current ? planPoint(event, svgRef.current) : null;
     if (railRef.current?.dragging && pt) {
       const at = snapped(pt);
@@ -752,8 +784,13 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
       return;
     }
     const pt = planPoint(event, svgRef.current);
-    if (tool === 'newel' || tool === 'waterfall') {
-      placePost(pt, tool);
+    if (tool === 'newel') {
+      const hit = hitTest(pt);
+      if (hit?.type === 'post') {
+        setSelectedId(hit.id);
+        return;
+      }
+      placePost(pt);
       return;
     }
     if (tool === 'flight') {
@@ -949,17 +986,18 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
   }
 
   const selected = objects.find((obj) => obj.id === selectedId) || null;
-  const previewPost = cursor && (tool === 'newel' || tool === 'waterfall')
+  const previewPost = cursor && tool === 'newel' && selected?.type !== 'post'
     ? {
       id: 'preview',
       type: 'post',
-      kind: tool,
+      name: postDraft.name,
+      kind: postDraft.kind,
       material: postDraft.material,
       model: postDraft.model,
-      mountMode: 'auto',
+      mountMode: postDraft.mountMode,
       x: cursor.x,
       y: cursor.y,
-      footprint: { w: Number(postDraft.w) || null, d: Number(postDraft.d) || null },
+      footprint: { w: Number(postDraft.w) || null, d: Number(postDraft.w) || null },
     }
     : null;
   const previewMount = previewPost ? suggestMount(previewPost, livePlan) : null;
@@ -1108,29 +1146,17 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
       )}
 
       {activePlan && (
-        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mb: 1, alignItems: 'center' }}>
-          {TOOLS.map((item) => (
-            <Button
-              key={item.id}
-              size="small"
-              variant={tool === item.id ? 'contained' : 'outlined'}
-              onClick={() => chooseTool(item.id)}
-            >
-              {item.label}
-            </Button>
-          ))}
-          <Button size="small" component="label" variant="outlined">
-            Upload plan
-            <input
-              hidden
-              type="file"
-              accept="application/pdf,image/jpeg,image/png,image/webp"
-              onChange={(event) => {
-                onUpload(event.target.files?.[0] || null);
-                event.target.value = '';
-              }}
-            />
-          </Button>
+        <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+          <TextField
+            select
+            size="small"
+            label="Tool"
+            value={DRAW_TOOLS.some((item) => item.id === tool) ? tool : 'select'}
+            onChange={(event) => chooseTool(event.target.value as Tool)}
+            sx={{ width: 170 }}
+          >
+            {DRAW_TOOLS.map((item) => <MenuItem key={item.id} value={item.id}>{item.label}</MenuItem>)}
+          </TextField>
           {bg && bg.pages > 1 && (
             <TextField
               select
@@ -1149,21 +1175,27 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
             </TextField>
           )}
           <Typography variant="caption" color="text.secondary">
-            {scale ? `Scale ${formatInches(1 / scale)} per pixel` : 'Not scaled'}
-            {background ? ' · Background locked' : ' · Blank sketch'}
+            {scale ? 'Scaled' : 'Not scaled'}
+            {tool === 'select' ? ' · Drag empty space to pan' : ''}
           </Typography>
         </Box>
       )}
 
-      {(tool === 'newel' || tool === 'waterfall') && (
-        <Box sx={{ display: 'flex', gap: 1, mb: 1, flexWrap: 'wrap' }}>
-          <TextField size="small" label="Model" value={postDraft.model} onChange={(event) => setPostDraft({ ...postDraft, model: event.target.value })} />
-          <TextField select size="small" label="Material" value={postDraft.material} onChange={(event) => setPostDraft({ ...postDraft, material: event.target.value })} sx={{ width: 120 }}>
-            <MenuItem value="wood">Wood</MenuItem>
-            <MenuItem value="iron">Iron</MenuItem>
-          </TextField>
-          <TextField size="small" label="Footprint in" value={postDraft.w} onChange={(event) => setPostDraft({ ...postDraft, w: event.target.value, d: event.target.value })} sx={{ width: 130 }} />
-        </Box>
+      {activePlan && (tool === 'newel' || selected?.type === 'post') && (
+        <PostObjectCard
+          posts={objects.filter((obj) => obj.type === 'post')}
+          selectedId={selected?.type === 'post' ? selected.id : null}
+          draft={postDraft}
+          placed={selected?.type === 'post' ? selected : null}
+          plan={livePlan}
+          onPick={(id) => {
+            setTool('select');
+            setSelectedId(id);
+          }}
+          onPlaceAnother={() => chooseTool('newel')}
+          onDraft={(patch) => setPostDraft((current) => ({ ...current, ...patch }))}
+          onPlaced={(patch) => updateSelected(patch)}
+        />
       )}
       {tool === 'rail' && (
         <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center' }}>
@@ -1274,7 +1306,10 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
                     return (
                       <g key={obj.id}>
                         <rect x={(obj.x || 0) - half} y={(obj.y || 0) - half} width={half * 2} height={half * 2} fill={fill} stroke={marked ? '#e65100' : '#0d47a1'} strokeWidth={marked ? 3 : 1.5} />
-                        <text x={(obj.x || 0) + half + 4} y={obj.y || 0} fontSize={12} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
+                        <text x={(obj.x || 0) + half + 4} y={(obj.y || 0) - 2} fontSize={13} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
+                          {obj.name || 'Post'}
+                        </text>
+                        <text x={(obj.x || 0) + half + 4} y={(obj.y || 0) + 12} fontSize={11} fill="#333" stroke="#fff" strokeWidth={3} paintOrder="stroke">
                           {mount.mount === 'manual' ? 'Choose mount' : mount.mount === 'side' ? 'Side mount' : 'Top mount'}
                         </text>
                       </g>
@@ -1319,14 +1354,17 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
                       stroke="#1976d2"
                     />
                     <text x={previewPost.x + displayHalf(previewPost, scale) + 6} y={previewPost.y} fontSize={13} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
-                      {previewMount.mount === 'side' ? 'Side mount' : previewMount.mount === 'top' ? 'Top mount' : 'Choose mount'}
+                      {previewPost.name || 'Post'}
+                      {postDraft.mountMode === 'side' || postDraft.mountMode === 'top'
+                        ? (postDraft.mountMode === 'side' ? ' · Side mount' : ' · Top mount')
+                        : (previewMount.mount === 'side' ? ' · Side mount' : previewMount.mount === 'top' ? ' · Top mount' : ' · Choose mount')}
                     </text>
                   </g>
                 )}
                 {calPoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={5} fill="#c62828" />)}
               </svg>
             </Box>
-            {selected && (
+            {selected && selected.type !== 'post' && (
               <Box sx={{ mt: 1, p: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1, maxHeight: 220, overflow: 'auto' }}>
                 <SelectedFields
                   object={selected}
@@ -1346,6 +1384,7 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
           <HardwarePanel
             sheet={sheet}
             scope={scope}
+            names={Object.fromEntries(livePlans.flatMap((plan) => (plan.objects || []).filter((obj) => obj.type === 'post' && obj.name).map((obj) => [obj.id, obj.name || ''])))}
             onPick={(objectIds, planId) => {
               if (planId && planId !== activeId) {
                 const plan = plans.find((item) => item.id === planId);
@@ -1455,13 +1494,99 @@ export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title
   return layout;
 }
 
+function PostObjectCard({
+  posts,
+  selectedId,
+  draft,
+  placed,
+  plan,
+  onPick,
+  onPlaceAnother,
+  onDraft,
+  onPlaced,
+}: {
+  posts: PlanObject[];
+  selectedId: string | null;
+  draft: { name: string; kind: string; material: string; model: string; w: string; mountMode: string };
+  placed: PlanObject | null;
+  plan: PlanRecord;
+  onPick: (id: string) => void;
+  onPlaceAnother: () => void;
+  onDraft: (patch: Partial<{ name: string; kind: string; material: string; model: string; w: string; mountMode: string }>) => void;
+  onPlaced: (patch: Partial<PlanObject>) => void;
+}) {
+  const value = placed
+    ? {
+      name: placed.name || '',
+      kind: placed.kind === 'waterfall' ? 'waterfall' : 'newel',
+      material: placed.material === 'iron' ? 'iron' : 'wood',
+      model: placed.model || '',
+      w: placed.footprint?.w ? String(placed.footprint.w) : '',
+      mountMode: placed.mountMode || 'auto',
+    }
+    : draft;
+  const change = (patch: Partial<typeof value>) => {
+    if (!placed) {
+      onDraft(patch);
+      return;
+    }
+    if (patch.w != null) {
+      const size = Number(patch.w);
+      onPlaced({ footprint: { w: size > 0 ? size : undefined, d: size > 0 ? size : undefined } });
+    }
+    const rest = { ...patch };
+    delete rest.w;
+    if (Object.keys(rest).length) onPlaced(rest);
+  };
+  const mount = placed ? resolvedMount(placed, plan) : null;
+  return (
+    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1, mb: 1 }}>
+      <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', alignItems: 'center', mb: 1 }}>
+        {posts.map((post) => (
+          <Button key={post.id} size="small" variant={post.id === selectedId ? 'contained' : 'text'} onClick={() => onPick(post.id)}>
+            {post.name || 'Post'}
+          </Button>
+        ))}
+        {placed && (
+          <Button size="small" variant="outlined" onClick={onPlaceAnother}>Place {draft.name}</Button>
+        )}
+      </Box>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+        {placed
+          ? 'This post is on the plan. Rename it or change the post, material, model, size, and mount.'
+          : `Click the plan to place ${value.name || 'this post'}. The next one will be the following letter.`}
+      </Typography>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+        <TextField size="small" label="Name" value={value.name} onChange={(event) => change({ name: event.target.value })} sx={{ width: 140 }} />
+        <TextField select size="small" label="Post" value={value.kind} onChange={(event) => change({ kind: event.target.value })} sx={{ width: 140 }}>
+          <MenuItem value="newel">Newel</MenuItem>
+          <MenuItem value="waterfall">Waterfall</MenuItem>
+        </TextField>
+        <TextField select size="small" label="Material" value={value.material} onChange={(event) => change({ material: event.target.value })} sx={{ width: 120 }}>
+          <MenuItem value="wood">Wood</MenuItem>
+          <MenuItem value="iron">Iron</MenuItem>
+        </TextField>
+        <TextField size="small" label="Model" value={value.model} onChange={(event) => change({ model: event.target.value })} sx={{ width: 160 }} />
+        <TextField size="small" label="Footprint in" value={value.w} onChange={(event) => change({ w: event.target.value })} sx={{ width: 120 }} />
+        <TextField select size="small" label="Mount" value={value.mountMode} onChange={(event) => change({ mountMode: event.target.value })} sx={{ width: 170 }}>
+          <MenuItem value="auto">Auto{mount ? (mount.mount === 'manual' ? ' · choose' : ` · ${mount.mount}`) : ''}</MenuItem>
+          <MenuItem value="top">Top mount</MenuItem>
+          <MenuItem value="side">Side mount</MenuItem>
+        </TextField>
+      </Box>
+    </Box>
+  );
+}
+
 function HardwarePanel({
   sheet,
   scope,
+  names,
   onPick,
 }: {
   sheet: HardwareSheet;
   scope: 'plan' | 'job';
+  names: Record<string, string>;
   onPick: (objectIds: string[], planId?: string) => void;
 }) {
   return (
@@ -1494,7 +1619,7 @@ function HardwarePanel({
               onClick={() => onPick(item.objectIds?.length ? item.objectIds : [item.objectId], item.planId)}
               sx={{ py: 0.5, cursor: 'pointer' }}
             >
-              <Typography variant="body2">{item.reason}</Typography>
+              <Typography variant="body2">{names[item.objectId] ? `${names[item.objectId]} · ${item.reason}` : item.reason}</Typography>
               <Typography variant="caption" color="text.secondary">{item.planName}</Typography>
             </Box>
           ))}
@@ -1519,6 +1644,7 @@ function SelectedFields({
     const mount = resolvedMount(object, plan);
     return (
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+        <TextField size="small" label="Name" value={object.name || ''} onChange={(event) => onChange({ name: event.target.value })} />
         <TextField select size="small" label="Post" value={object.kind === 'waterfall' ? 'waterfall' : 'newel'} onChange={(event) => onChange({ kind: event.target.value })}>
           <MenuItem value="newel">Newel</MenuItem>
           <MenuItem value="waterfall">Waterfall</MenuItem>
