@@ -152,14 +152,46 @@ function nextPostLabel(objects: PlanObject[]) {
 }
 
 function planPoint(event: { clientX: number; clientY: number }, svg: SVGSVGElement) {
+  const ctm = svg.getScreenCTM();
+  if (ctm) {
+    const point = svg.createSVGPoint();
+    point.x = event.clientX;
+    point.y = event.clientY;
+    const local = point.matrixTransform(ctm.inverse());
+    return { x: local.x, y: local.y };
+  }
   const rect = svg.getBoundingClientRect();
-  const view = svg.viewBox.baseVal;
-  const width = rect.width || 1;
-  const height = rect.height || 1;
+  const box = svg.viewBox.baseVal;
   return {
-    x: view.x + ((event.clientX - rect.left) / width) * view.width,
-    y: view.y + ((event.clientY - rect.top) / height) * view.height,
+    x: box.x + ((event.clientX - rect.left) / (rect.width || 1)) * box.width,
+    y: box.y + ((event.clientY - rect.top) / (rect.height || 1)) * box.height,
   };
+}
+
+function withPostNames(objects: PlanObject[]) {
+  const used = new Set<string>();
+  let changed = false;
+  const next = objects.map((obj) => {
+    if (obj.type !== 'post') return obj;
+    const current = (obj.name || '').trim();
+    if (current && !used.has(current)) {
+      used.add(current);
+      return obj;
+    }
+    changed = true;
+    let label = '';
+    for (let index = 0; index < 26; index += 1) {
+      const candidate = `Post ${String.fromCharCode(65 + index)}`;
+      if (!used.has(candidate)) {
+        label = candidate;
+        break;
+      }
+    }
+    if (!label) label = `Post ${used.size + 1}`;
+    used.add(label);
+    return { ...obj, name: label };
+  });
+  return changed ? next : objects;
 }
 
 function pointInPoly(pt: Point, corners: Point[]) {
@@ -383,12 +415,18 @@ export default function FloorPlanWorkspace({
         setRules(ruleRes.data.rules || []);
         const first = nextPlans.find((plan) => plan.id === requestedPlanId) || nextPlans[0];
         if (first) {
+          const named = withPostNames(first.objects || []);
           setActiveId(first.id);
-          setObjects(first.objects || []);
-          setSheetObjects(first.objects || []);
+          setObjects(named);
+          setSheetObjects(named);
           setCalibration(first.calibration || null);
           setBackground(first.background || null);
           setName(first.name || '');
+          if (named !== first.objects) {
+            setPlans((prev) => prev.map((plan) => (plan.id === first.id ? { ...plan, objects: named } : plan)));
+            setDirty(true);
+            setEditStamp(1);
+          }
         }
       } catch (error) {
         toast.error(error?.response?.data?.error || 'Could not open floor plans');
@@ -546,9 +584,6 @@ export default function FloorPlanWorkspace({
   };
   const scale = pxPerInch(livePlan);
   const drawScale = drawPxPerInch(livePlan);
-  const livePlans = plans.map((plan) => (
-    plan.id === activeId ? { ...plan, name, calibration, objects, background } : plan
-  ));
   const sheet: HardwareSheet = useMemo(
     () => buildHardwareSheet(
       plans.map((plan) => (
@@ -638,14 +673,16 @@ export default function FloorPlanWorkspace({
         toast.error(error?.response?.data?.error || 'Could not save the floor plan');
       }
     }
+    const named = withPostNames(plan.objects || []);
     setActiveId(plan.id);
-    setObjects(plan.objects || []);
-    setSheetObjects(plan.objects || []);
-    objectsRef.current = plan.objects || [];
+    setObjects(named);
+    setSheetObjects(named);
+    objectsRef.current = named;
     setCalibration(plan.calibration || null);
     setBackground(plan.background || null);
     setName(plan.name || '');
-    setDirty(false);
+    setDirty(named !== plan.objects);
+    if (named !== plan.objects) setEditStamp((stamp) => stamp + 1);
     setSelectedId(null);
     setSelectedPoint(null);
     pastRef.current = [];
@@ -720,7 +757,7 @@ export default function FloorPlanWorkspace({
 
   function placePost(pt: Point) {
     const w = Number(postDraft.w);
-    const name = postDraft.name.trim() || nextPostLabel(objectsRef.current);
+    const name = nextPostLabel(objectsRef.current);
     const placed = {
       id: uid(),
       type: 'post',
@@ -773,26 +810,25 @@ export default function FloorPlanWorkspace({
     const half = displayHalf(post, scale);
     const x = post.x || 0;
     const y = post.y || 0;
-    const name = String(post.name || 'Post');
-    const textWidth = Math.max(name.length, 12) * 8 + 16;
-    const lines = (post.hardware || []).filter((line) => line.qty > 0 && line.code).length;
-    const bottom = y + 6 + lines * 16;
-    return pt.x >= x - half - pad
-      && pt.x <= x + half + textWidth + pad
-      && pt.y >= y - half - pad - 8
-      && pt.y <= Math.max(y + half, bottom) + pad;
+    const labelHalf = Math.min(42, String(post.name || 'Post').length * 3.6);
+    const reach = Math.max(half, labelHalf);
+    return pt.x >= x - reach - pad
+      && pt.x <= x + reach + pad
+      && pt.y >= y - half - pad - 18
+      && pt.y <= y + half + pad;
   }
 
   function hitTest(pt: Point) {
     const current = objectsRef.current;
     const pad = hitPad();
-    const postPad = hitPad(32);
-    for (let i = current.length - 1; i >= 0; i -= 1) {
-      const obj = current[i];
-      if (obj.type === 'post' && postHit(obj, pt, postPad)) {
-        return { id: obj.id, type: 'post' as const };
-      }
-    }
+    const postPad = hitPad(16);
+    let nearest: { id: string; distance: number } | null = null;
+    current.forEach((obj) => {
+      if (obj.type !== 'post' || !postHit(obj, pt, postPad)) return;
+      const distance = Math.hypot((obj.x || 0) - pt.x, (obj.y || 0) - pt.y);
+      if (!nearest || distance < nearest.distance) nearest = { id: obj.id, distance };
+    });
+    if (nearest) return { id: nearest.id, type: 'post' as const };
     for (const obj of current) {
       if (obj.type === 'rail') {
         for (let index = 0; index < (obj.points || []).length; index += 1) {
@@ -1475,6 +1511,7 @@ export default function FloorPlanWorkspace({
               <svg
                 ref={svgRef}
                 viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
+                preserveAspectRatio="xMidYMid meet"
                 width="100%"
                 height="100%"
                 tabIndex={0}
@@ -1573,16 +1610,30 @@ export default function FloorPlanWorkspace({
                     const half = displayHalf(obj, scale);
                     const fill = obj.kind === 'waterfall' ? 'rgba(0,137,123,0.35)' : 'rgba(25,118,210,0.35)';
                     return (
-                      <rect
-                        key={obj.id}
-                        x={(obj.x || 0) - half}
-                        y={(obj.y || 0) - half}
-                        width={half * 2}
-                        height={half * 2}
-                        fill={picked ? 'rgba(255,224,130,0.55)' : fill}
-                        stroke={picked ? '#ffe082' : '#0d47a1'}
-                        strokeWidth={picked ? 3 : 1.25}
-                      />
+                      <g key={obj.id}>
+                        <rect
+                          x={(obj.x || 0) - half}
+                          y={(obj.y || 0) - half}
+                          width={half * 2}
+                          height={half * 2}
+                          fill={picked ? 'rgba(255,224,130,0.55)' : fill}
+                          stroke={picked ? '#ffe082' : '#0d47a1'}
+                          strokeWidth={picked ? 3 : 1.25}
+                        />
+                        <text
+                          x={obj.x || 0}
+                          y={(obj.y || 0) - half - 5}
+                          textAnchor="middle"
+                          fontSize={13}
+                          fill="#111"
+                          stroke="#fff"
+                          strokeWidth={3}
+                          paintOrder="stroke"
+                          style={{ pointerEvents: 'none' }}
+                        >
+                          {obj.name || 'Post'}
+                        </text>
+                      </g>
                     );
                   }
                   if (obj.type === 'fitting') {
@@ -1678,16 +1729,11 @@ export default function FloorPlanWorkspace({
             )}
           </Box>
           <HardwarePanel
-            sheet={sheet}
-            scope={scope}
-            names={Object.fromEntries(livePlans.flatMap((plan) => (plan.objects || []).filter((obj) => obj.type === 'post' && obj.name).map((obj) => [obj.id, obj.name || ''])))}
-            onPick={(objectIds, planId) => {
-              if (planId && planId !== activeId) {
-                const plan = plans.find((item) => item.id === planId);
-                if (plan) openPlan(plan);
-              }
-              setHighlight(objectIds);
-              setSelectedId(objectIds[0] || null);
+            posts={objects.filter((obj) => obj.type === 'post')}
+            selectedId={selectedId}
+            onPick={(id) => {
+              setHighlight([id]);
+              setSelectedId(id);
             }}
           />
         </Box>
@@ -2093,52 +2139,46 @@ function PostObjectCard({
 }
 
 function HardwarePanel({
-  sheet,
-  scope,
-  names,
+  posts,
+  selectedId,
   onPick,
 }: {
-  sheet: HardwareSheet;
-  scope: 'plan' | 'job';
-  names: Record<string, string>;
-  onPick: (objectIds: string[], planId?: string) => void;
+  posts: PlanObject[];
+  selectedId: string | null;
+  onPick: (id: string) => void;
 }) {
   return (
-    <Box sx={{ width: { xs: '100%', md: 320 }, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
+    <Box sx={{ width: { xs: '100%', md: 280 }, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
       <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Hardware sheet</Typography>
-      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-        {scope === 'job' ? 'Whole job' : 'This plan'}
-      </Typography>
-      {sheet.lines.length === 0 && <Typography variant="body2">No counted lines yet.</Typography>}
-      {sheet.lines.map((line) => (
-        <Box
-          key={`${line.description}-${line.partNumber}-${line.unit}`}
-          onClick={() => onPick(line.sources.flatMap((source) => source.objectIds?.length ? source.objectIds : [source.objectId]), line.sources[0]?.planId)}
-          sx={{ py: 0.75, cursor: 'pointer', borderBottom: '1px solid', borderColor: 'divider' }}
-        >
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>{line.description}</Typography>
-          <Typography variant="caption" color="text.secondary">
-            {line.partNumber ? `${line.partNumber} · ` : ''}
-            {line.unit === 'in' ? formatInches(line.quantity) : `${line.quantity} ${line.unit}`}
-            {scope === 'job' ? ` · ${[...new Set(line.sources.map((source) => source.planName))].join(', ')}` : ''}
-          </Typography>
-        </Box>
-      ))}
-      {sheet.unresolved.length > 0 && (
-        <Box sx={{ mt: 1.5 }}>
-          <Typography variant="subtitle2" color="warning.main">Needs review</Typography>
-          {sheet.unresolved.map((item, index) => (
-            <Box
-              key={`${item.objectId}-${item.assembly}-${index}`}
-              onClick={() => onPick(item.objectIds?.length ? item.objectIds : [item.objectId], item.planId)}
-              sx={{ py: 0.5, cursor: 'pointer' }}
-            >
-              <Typography variant="body2">{names[item.objectId] ? `${names[item.objectId]} · ${item.reason}` : item.reason}</Typography>
-              <Typography variant="caption" color="text.secondary">{item.planName}</Typography>
-            </Box>
-          ))}
-        </Box>
-      )}
+      {posts.length === 0 && <Typography variant="body2" sx={{ mt: 1 }}>No posts yet.</Typography>}
+      {posts.map((post) => {
+        const lines = (post.hardware || []).filter((line) => line.qty > 0 && line.code);
+        const picked = post.id === selectedId;
+        return (
+          <Box
+            key={post.id}
+            onClick={() => onPick(post.id)}
+            sx={{
+              mt: 1.25,
+              px: 1,
+              py: 0.75,
+              cursor: 'pointer',
+              borderRadius: 1,
+              bgcolor: picked ? 'rgba(255,224,130,0.28)' : 'transparent',
+              border: '1px solid',
+              borderColor: picked ? '#f9a825' : 'divider',
+            }}
+          >
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>{post.name || 'Post'}</Typography>
+            {post.model ? (
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{post.model}</Typography>
+            ) : null}
+            {lines.map((line, index) => (
+              <Typography key={`${line.code}-${index}`} variant="body2">{`${line.qty}  ${line.code}`}</Typography>
+            ))}
+          </Box>
+        );
+      })}
     </Box>
   );
 }
