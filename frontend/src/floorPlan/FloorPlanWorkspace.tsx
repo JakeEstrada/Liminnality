@@ -73,6 +73,8 @@ type Tool =
   | 'curve'
   | 'fitting';
 
+type PageCell = { x: number; y: number; w: number; h: number };
+
 type PlanRecord = {
   id: string;
   name: string;
@@ -327,6 +329,7 @@ export default function FloorPlanWorkspace({
   const [fittingKind, setFittingKind] = useState('');
   const [view, setView] = useState({ x: -40, y: -40, w: 1400, h: 900 });
   const [bg, setBg] = useState<{ url: string; width: number; height: number; pages: number } | null>(null);
+  const [pageCells, setPageCells] = useState<PageCell[]>([]);
   const [calPoints, setCalPoints] = useState<Point[]>([]);
   const [calOpen, setCalOpen] = useState(false);
   const [calText, setCalText] = useState('');
@@ -517,6 +520,22 @@ export default function FloorPlanWorkspace({
       if (blobUrl) URL.revokeObjectURL(blobUrl);
     };
   }, [jobId, activeId, background?.fileId, background?.page]);
+
+  useEffect(() => {
+    if (!bg?.url) {
+      setPageCells([]);
+      return undefined;
+    }
+    let cancelled = false;
+    findPageCells(bg.url).then((cells) => {
+      if (!cancelled) setPageCells(cells);
+    }).catch(() => {
+      if (!cancelled) setPageCells([]);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bg?.url]);
 
   const livePlan: PlanRecord = {
     id: activeId || '',
@@ -1396,15 +1415,11 @@ export default function FloorPlanWorkspace({
   }
 
   if (!fullPage) {
+    if (loading || plans.length > 0) return <Box sx={{ minHeight: 80 }} />;
     return (
-      <PlanStart
-        loading={loading}
-        plans={plans}
-        onUpload={onUpload}
-        onOpen={(planId) => {
-          if (jobId) navigate(floorPlanPagePath(jobId, location.pathname, planId));
-        }}
-      />
+      <Box sx={{ minHeight: 280, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <UploadPlanButton onUpload={onUpload} />
+      </Box>
     );
   }
 
@@ -1431,7 +1446,6 @@ export default function FloorPlanWorkspace({
 
       {activePlan && (
         <Box sx={{ flex: 1, minHeight: 0, display: 'flex', gap: 1 }}>
-          <HardwareColumn objects={objects} />
           <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
             <Box
               sx={{
@@ -1488,6 +1502,23 @@ export default function FloorPlanWorkspace({
                 {bg && (
                   <image href={bg.url} x={0} y={0} width={bg.width} height={bg.height} style={{ pointerEvents: 'none' }} />
                 )}
+                {hardwareTotals(objects).map((row, index) => {
+                  const cell = pageCells[index];
+                  if (!cell) return null;
+                  return (
+                    <text
+                      key={`${cell.x}-${cell.y}`}
+                      x={cell.x + Math.max(6, cell.w * 0.08)}
+                      y={cell.y + cell.h / 2}
+                      fontSize={Math.max(12, Math.min(42, cell.h * 0.5))}
+                      fill="#111"
+                      dominantBaseline="middle"
+                      style={{ pointerEvents: 'none' }}
+                    >
+                      {`${row.qty}  ${row.code}`}
+                    </text>
+                  );
+                })}
                 {edges.map((edge) => (
                   <line
                     key={edge.id}
@@ -1769,33 +1800,116 @@ function UploadPlanButton({ onUpload }: { onUpload: (file: File | null) => void 
   );
 }
 
-function PlanStart({
-  loading,
-  plans,
-  onUpload,
-  onOpen,
-}: {
-  loading: boolean;
-  plans: Array<{ id: string; name: string }>;
-  onUpload: (file: File | null) => void;
-  onOpen: (planId: string) => void;
-}) {
-  if (loading) return <Box sx={{ minHeight: 360 }} />;
-  return (
-    <Box sx={{ minHeight: 360, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2 }}>
-      {plans.length === 0 ? <UploadPlanButton onUpload={onUpload} /> : (
-        <>
-          {plans.map((plan) => (
-            <Box key={plan.id} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Typography>{plan.name || 'Plan'}</Typography>
-              <Button variant="contained" onClick={() => onOpen(plan.id)}>Open</Button>
-            </Box>
-          ))}
-          <UploadPlanButton onUpload={onUpload} />
-        </>
-      )}
-    </Box>
-  );
+function loadBitmap(url: string) {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('plan image'));
+    img.src = url;
+  });
+}
+
+/** The empty boxes already drawn on the uploaded page, in that image's pixel space. */
+async function findPageCells(url: string): Promise<PageCell[]> {
+  const img = await loadBitmap(url);
+  const naturalW = img.naturalWidth;
+  const naturalH = img.naturalHeight;
+  if (!naturalW || !naturalH) return [];
+  const scale = naturalW > 1400 ? 1400 / naturalW : 1;
+  const width = Math.max(1, Math.round(naturalW * scale));
+  const height = Math.max(1, Math.round(naturalH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return [];
+  ctx.drawImage(img, 0, 0, width, height);
+  const data = ctx.getImageData(0, 0, width, height).data;
+  const inkAt = (x: number, y: number) => {
+    const i = (y * width + x) * 4;
+    return data[i] < 150 && data[i + 1] < 150 && data[i + 2] < 150;
+  };
+  const minRun = Math.round(width * 0.06);
+  const limit = Math.round(width * 0.45);
+  const raw: Array<{ y: number; x0: number; x1: number }> = [];
+  for (let y = 0; y < height; y += 1) {
+    let runStart = -1;
+    let gap = 0;
+    let inkCount = 0;
+    let best: { x0: number; x1: number } | null = null;
+    const finish = (x1: number) => {
+      const length = x1 - runStart;
+      if (length >= minRun && inkCount / length > 0.45 && (!best || length > best.x1 - best.x0)) {
+        best = { x0: runStart, x1 };
+      }
+    };
+    let x = 0;
+    while (x < limit) {
+      if (inkAt(x, y)) {
+        if (runStart < 0) {
+          runStart = x;
+          inkCount = 0;
+          gap = 0;
+        }
+        inkCount += 1;
+        gap = 0;
+        x += 1;
+      } else if (runStart >= 0) {
+        gap += 1;
+        x += 1;
+        if (gap >= 4) {
+          finish(x - gap);
+          runStart = -1;
+          gap = 0;
+          inkCount = 0;
+        }
+      } else {
+        x += 1;
+      }
+    }
+    if (runStart >= 0) finish(limit);
+    if (best && best.x0 < width * 0.32) raw.push({ y, x0: best.x0, x1: best.x1 });
+  }
+  const collapsed: Array<{ y0: number; y1: number; x0: number; x1: number }> = [];
+  raw.forEach((line) => {
+    const prev = collapsed[collapsed.length - 1];
+    if (prev && line.y - prev.y1 <= 4 && Math.abs(line.x0 - prev.x0) < 12 && Math.abs(line.x1 - prev.x1) < 12) {
+      prev.y1 = line.y;
+      prev.x0 = Math.min(prev.x0, line.x0);
+      prev.x1 = Math.max(prev.x1, line.x1);
+    } else {
+      collapsed.push({ y0: line.y, y1: line.y, x0: line.x0, x1: line.x1 });
+    }
+  });
+  const maxThick = Math.max(4, Math.round(height * 0.012));
+  const thin = collapsed.filter((line) => line.y1 - line.y0 <= maxThick);
+  const groups: Array<typeof thin> = [];
+  thin.forEach((line) => {
+    const group = groups.find((items) => Math.abs(items[0].x0 - line.x0) < 18 && Math.abs(items[0].x1 - line.x1) < 18);
+    if (group) group.push(line);
+    else groups.push([line]);
+  });
+  groups.sort((a, b) => b.length - a.length || a[0].x0 - b[0].x0);
+  const group = groups[0];
+  if (!group || group.length < 6) return [];
+  group.sort((a, b) => a.y0 - b.y0);
+  const back = 1 / scale;
+  const cells: PageCell[] = [];
+  for (let i = 0; i < group.length - 1; i += 1) {
+    const cellH = group[i + 1].y0 - group[i].y1;
+    const cellW = group[i].x1 - group[i].x0;
+    if (cellH < 8 || cellW < 8) continue;
+    cells.push({
+      x: (group[i].x0 + 2) * back,
+      y: (group[i].y1 + 1) * back,
+      w: (cellW - 4) * back,
+      h: (cellH - 2) * back,
+    });
+  }
+  if (cells.length < 4) return [];
+  const heights = cells.map((cell) => cell.h).sort((a, b) => a - b);
+  const median = heights[Math.floor(heights.length / 2)] || 0;
+  return cells.filter((cell) => cell.h > median * 0.55 && cell.h < median * 1.8);
 }
 
 function hardwareTotals(objects: PlanObject[]) {
@@ -1814,27 +1928,6 @@ function hardwareTotals(objects: PlanObject[]) {
     if (!HARDWARE_KEYS.some((item) => item.code === code)) ordered.push({ code, qty: count });
   });
   return ordered;
-}
-
-function HardwareColumn({ objects }: { objects: PlanObject[] }) {
-  const totals = hardwareTotals(objects);
-  const rows = Math.max(18, totals.length);
-  return (
-    <Box sx={{ width: 168, flexShrink: 0, alignSelf: 'stretch', overflow: 'auto', bgcolor: '#fff', border: '1px solid #111' }}>
-      {Array.from({ length: rows }, (_, index) => {
-        const row = totals[index];
-        return (
-          <Box
-            key={index}
-            title={row ? (HARDWARE_KEYS.find((item) => item.code === row.code)?.description || row.code) : ''}
-            sx={{ height: 28, borderBottom: '1px solid #111', display: 'flex', alignItems: 'center', px: 1, fontSize: 13, color: '#111' }}
-          >
-            {row ? `${row.qty}   ${row.code}` : ''}
-          </Box>
-        );
-      })}
-    </Box>
-  );
 }
 
 function PostComposition({
