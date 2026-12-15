@@ -323,6 +323,20 @@ test('sloped rail length stays pending until pitch, rise/run, or a field length 
   assert.equal(describeRail(rail, unscaled)[0].pending, 'Needs scale');
 });
 
+test('a curved rail is the arc around the point you swing past, and it still needs a scale', () => {
+  const rail = {
+    id: 'curve',
+    type: 'rail',
+    points: [{ x: 0, y: 0 }, { x: 2, y: 0 }],
+    segments: [{ slope: 'level', curve: 'arc', through: { x: 1, y: 1 } }],
+  };
+  const scaled = describeRail(rail, calibrated([rail]));
+  assert.ok(Math.abs((scaled[0].actualInches || 0) - Math.PI) < 0.02);
+  assert.ok((scaled[0].actualInches || 0) > 2);
+  const unscaled = { id: 'raw', objects: [rail] };
+  assert.equal(describeRail(rail, unscaled)[0].pending, 'Needs scale');
+});
+
 test('distance entry accepts feet, inches, and fractions', () => {
   assert.equal(parseDistanceToInches(`6' 3 1/2"`), 75.5);
   assert.equal(parseDistanceToInches('5 ft 2 in'), 62);

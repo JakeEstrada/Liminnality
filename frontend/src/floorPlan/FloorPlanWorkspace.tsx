@@ -7,6 +7,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import type { HardwareRule, HardwareSheet, PlanObject } from '@paarth/floor-plan-engine';
 import {
   buildHardwareSheet,
+  arcPoints,
   describeRail,
   drawPxPerInch,
   flightCorners,
@@ -67,6 +68,7 @@ type Tool =
   | 'rail'
   | 'mountEdge'
   | 'calibrate'
+  | 'curve'
   | 'fitting';
 
 type PlanRecord = {
@@ -84,34 +86,47 @@ type PlanRecord = {
 };
 
 type DraftPoint = Point & { snap?: { kind?: string; targetId?: string; style?: string; fittingKey?: string; fittingKind?: string } | null };
+type RailSegment = {
+  slope: string;
+  pitch?: number | null;
+  rise?: number | null;
+  run?: number | null;
+  fieldInches?: number | null;
+  curve?: string;
+  through?: Point | null;
+};
 type RailDraft = {
   points: DraftPoint[];
-  segments: Array<{ slope: string; pitch?: number | null; rise?: number | null; run?: number | null; fieldInches?: number | null }>;
+  segments: RailSegment[];
   preview: DraftPoint | null;
   dragging: boolean;
 };
+type CurveStep =
+  | { phase: 'around'; start: DraftPoint }
+  | { phase: 'end'; start: DraftPoint; around: Point };
 
 const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
   { id: 'select', label: 'Select', key: 'Space' },
   { id: 'erase', label: 'Eraser', key: 'E' },
-  { id: 'wall', label: 'Line', key: 'L' },
-  { id: 'landing', label: 'Landing', key: 'R' },
-  { id: 'newel', label: 'Posts' },
-  { id: 'rail', label: 'Railing' },
+  { id: 'rail', label: 'Line', key: 'L' },
+  { id: 'newel', label: 'Post', key: 'R' },
+  { id: 'curve', label: 'Curve', key: 'C' },
+  { id: 'wall', label: 'Wall' },
+  { id: 'landing', label: 'Landing' },
   { id: 'flight', label: 'Stair' },
   { id: 'mountEdge', label: 'Mounting edge' },
-  { id: 'calibrate', label: 'Tape', key: 'T' },
+  { id: 'calibrate', label: 'Calibrate' },
   { id: 'fitting', label: 'Fitting' },
   { id: 'pan', label: 'Pan', key: 'H' },
 ];
 
 const TOOL_KEYS: Record<string, Tool> = {
   e: 'erase',
-  l: 'wall',
-  r: 'landing',
+  l: 'rail',
+  r: 'newel',
+  c: 'curve',
   m: 'select',
   h: 'pan',
-  t: 'calibrate',
 };
 
 const ERASE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><path d="M5 18 L14 7 L24 15 L15 26 H7 Z" fill="#f48fb1" stroke="#880e4f" stroke-width="1.6"/></svg>')}") 5 22, cell`;
@@ -161,6 +176,24 @@ function distToSegment(pt: Point, a: Point, b: Point) {
   let t = len2 ? ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2 : 0;
   t = Math.max(0, Math.min(1, t));
   return Math.hypot(pt.x - (a.x + dx * t), pt.y - (a.y + dy * t));
+}
+
+function railStroke(
+  points: Array<Point | null | undefined>,
+  segments?: Array<{ curve?: string; through?: Point | null }>,
+) {
+  const out: Point[] = [];
+  points.forEach((point, index) => {
+    if (!point) return;
+    const prev = index > 0 ? points[index - 1] : null;
+    const segment = segments?.[index - 1];
+    if (prev && segment?.curve === 'arc' && segment.through) {
+      out.push(...arcPoints(prev, segment.through, point).slice(out.length ? 1 : 0));
+      return;
+    }
+    out.push(point);
+  });
+  return out;
 }
 
 function displayHalf(post: PlanObject, scale: number | null) {
@@ -269,6 +302,7 @@ export default function FloorPlanWorkspace({
   const [highlight, setHighlight] = useState<string[]>([]);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [railDraft, setRailDraft] = useState<RailDraft | null>(null);
+  const [curveStep, setCurveStep] = useState<CurveStep | null>(null);
   const [wallDraft, setWallDraft] = useState<Point[] | null>(null);
   const [rubber, setRubber] = useState<{ kind: Tool; start: Point; current: Point } | null>(null);
   const [postDraft, setPostDraft] = useState({
@@ -488,8 +522,9 @@ export default function FloorPlanWorkspace({
 
   function chooseTool(next: Tool) {
     if (next === tool) return;
+    const keepRail = (tool === 'rail' || tool === 'curve') && (next === 'rail' || next === 'curve');
     setTool(next);
-    setRailDraft(null);
+    if (!keepRail) setRailDraft(null);
     setWallDraft(null);
     setRubber(null);
     setCalPoints([]);
@@ -498,8 +533,16 @@ export default function FloorPlanWorkspace({
       setSelectedId(null);
       setPostDraft((current) => ({
         ...current,
+        kind: 'newel',
+        material: 'wood',
         name: nextPostLabel(objectsRef.current),
       }));
+    }
+    if (next === 'curve') {
+      const last = keepRail ? railRef.current?.points?.[railRef.current.points.length - 1] : undefined;
+      setCurveStep(last ? { phase: 'around', start: last } : null);
+    } else {
+      setCurveStep(null);
     }
   }
 
@@ -542,6 +585,7 @@ export default function FloorPlanWorkspace({
     setSelectedPoint(null);
     pastRef.current = [];
     setRailDraft(null);
+    setCurveStep(null);
     setWallDraft(null);
   }
 
@@ -595,6 +639,7 @@ export default function FloorPlanWorkspace({
       ]);
     }
     setRailDraft(null);
+    setCurveStep(null);
   }
 
   function finishWall(dropLast: boolean) {
@@ -678,8 +723,14 @@ export default function FloorPlanWorkspace({
       if (obj.type === 'landing' && obj.points && pointInPoly(pt, obj.points)) return { id: obj.id, type: 'landing' as const };
       if (obj.type === 'rail' && obj.points) {
         for (let index = 0; index < obj.points.length - 1; index += 1) {
-          if (distToSegment(pt, obj.points[index], obj.points[index + 1]) <= 8) {
-            return { id: obj.id, type: 'rail' as const };
+          const segment = obj.segments?.[index];
+          const samples = segment?.curve === 'arc' && segment.through
+            ? arcPoints(obj.points[index], segment.through, obj.points[index + 1], 12)
+            : [obj.points[index], obj.points[index + 1]];
+          for (let sample = 0; sample < samples.length - 1; sample += 1) {
+            if (distToSegment(pt, samples[sample], samples[sample + 1]) <= 8) {
+              return { id: obj.id, type: 'rail' as const };
+            }
           }
         }
       }
@@ -895,6 +946,35 @@ export default function FloorPlanWorkspace({
         treadCount: 12,
         mountingEdges: [],
       }]);
+      return;
+    }
+    if (tool === 'curve' && event.detail === 1) {
+      if (!curveStep) {
+        const at = snapped(pt);
+        const start = { x: at.x, y: at.y, snap: at.snap };
+        if (!railRef.current) {
+          setRailDraft({ points: [start], segments: [], preview: start, dragging: false });
+        }
+        const last = railRef.current?.points?.[railRef.current.points.length - 1];
+        setCurveStep({ phase: 'around', start: last || start });
+        return;
+      }
+      if (curveStep.phase === 'around') {
+        setCurveStep({ phase: 'end', start: curveStep.start, around: pt });
+        return;
+      }
+      const end = snapped(pt);
+      const through = curveStep.around;
+      setRailDraft((draft) => {
+        const points = draft?.points?.length ? draft.points : [curveStep.start];
+        return {
+          points: [...points, { x: end.x, y: end.y, snap: end.snap }],
+          segments: [...(draft?.segments || []), { slope: 'level', curve: 'arc', through }],
+          preview: { x: end.x, y: end.y },
+          dragging: false,
+        };
+      });
+      setCurveStep({ phase: 'around', start: { x: end.x, y: end.y, snap: end.snap } });
       return;
     }
     if (tool === 'wall') {
@@ -1298,15 +1378,15 @@ export default function FloorPlanWorkspace({
           )}
           <Typography variant="caption" color="text.secondary">
             {scale ? 'Scaled' : 'Not scaled'}
-            {tool === 'erase' ? ' · Click or drag across a line, post, or landing you are not using' : ''}
-            {tool === 'wall' ? ' · Click each point. Enter or double-click finishes the line' : ''}
+            {tool === 'erase' ? ' · Click or drag across a railing, post, or landing you are not using' : ''}
+            {tool === 'rail' ? ' · Click each point. Enter finishes. C curves the next part' : ''}
+            {tool === 'curve' ? ' · Click the side you are going around, then where the rail comes out' : ''}
+            {tool === 'newel' ? ' · Click the plan to place a rectangular post' : ''}
             {tool === 'select' ? ' · Drag to move. Drag empty space to pan' : ''}
-            {tool === 'landing' ? ' · Drag a rectangle' : ''}
-            {tool === 'calibrate' ? ' · Click two points, then type the distance' : ''}
             {tool === 'pan' ? ' · Drag to look around' : ''}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ flexBasis: '100%' }}>
-            Space select · L line · R landing · E erase · M move · T tape · H pan · scroll to zoom
+            Space select · L railing · R post · C curve · E erase · M move · H pan · scroll to zoom
           </Typography>
         </Box>
       )}
@@ -1327,10 +1407,14 @@ export default function FloorPlanWorkspace({
           onPlaced={(patch) => updateSelected(patch)}
         />
       )}
-      {tool === 'rail' && (
+      {(tool === 'rail' || tool === 'curve') && (
         <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center' }}>
           <TextField size="small" label="Rail profile" value={railProfile} onChange={(event) => setRailProfile(event.target.value)} />
-          <Typography variant="caption" color="text.secondary">Drag the first run. Click each bend. Enter or double-click finishes. Escape leaves the tool.</Typography>
+          <Typography variant="caption" color="text.secondary">
+            {tool === 'curve'
+              ? 'Click beside the thing you are going around, then where the rail straightens out. Enter finishes.'
+              : 'Drag the first run. Click each bend. Enter or double-click finishes.'}
+          </Typography>
         </Box>
       )}
       {tool === 'fitting' && (
@@ -1423,7 +1507,7 @@ export default function FloorPlanWorkspace({
                   if (obj.type === 'rail' && obj.points) {
                     return (
                       <g key={obj.id}>
-                        <polyline points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={marked ? '#6a1b9a' : '#4a148c'} strokeWidth={4} />
+                        <polyline points={railStroke(obj.points, obj.segments).map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : marked ? '#6a1b9a' : '#4a148c'} strokeWidth={eraseHover ? 6 : 4} />
                         {obj.points.map((point, index) => (
                           <circle key={index} cx={point.x} cy={point.y} r={selectedId === obj.id ? 5 : 3} fill={point.snap?.kind === 'missing' ? '#c62828' : '#4a148c'} />
                         ))}
@@ -1456,7 +1540,22 @@ export default function FloorPlanWorkspace({
                 })}
                 {railDraft && railDraft.points.length > 0 && (
                   <polyline
-                    points={[...railDraft.points, railDraft.preview].filter(Boolean).map((point) => `${point!.x},${point!.y}`).join(' ')}
+                    points={railStroke(
+                      curveStep?.phase === 'end' ? railDraft.points : [...railDraft.points, railDraft.preview],
+                      railDraft.segments,
+                    ).map((point) => `${point.x},${point.y}`).join(' ')}
+                    fill="none"
+                    stroke="#7b1fa2"
+                    strokeWidth={3}
+                    strokeDasharray="6 4"
+                  />
+                )}
+                {curveStep?.phase === 'around' && cursor && (
+                  <line x1={curveStep.start.x} y1={curveStep.start.y} x2={cursor.x} y2={cursor.y} stroke="#7b1fa2" strokeDasharray="4 3" strokeWidth={2} />
+                )}
+                {curveStep?.phase === 'end' && cursor && (
+                  <polyline
+                    points={arcPoints(curveStep.start, curveStep.around, cursor).map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
                     stroke="#7b1fa2"
                     strokeWidth={3}

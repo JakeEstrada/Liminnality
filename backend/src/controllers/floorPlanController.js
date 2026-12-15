@@ -100,13 +100,18 @@ function sanitizeObject(raw) {
       const snap = sanitizeSnap(entry.snap);
       return snap ? { ...at, snap } : at;
     }).filter(Boolean);
-    const segments = (Array.isArray(raw.segments) ? raw.segments : []).slice(0, 200).map((entry) => ({
-      slope: entry?.slope === 'sloped' ? 'sloped' : 'level',
-      pitch: finite(entry?.pitch),
-      rise: finite(entry?.rise),
-      run: finite(entry?.run),
-      fieldInches: finite(entry?.fieldInches),
-    }));
+    const segments = (Array.isArray(raw.segments) ? raw.segments : []).slice(0, 200).map((entry) => {
+      const through = entry?.curve === 'arc' ? point(entry.through) : null;
+      return {
+        slope: entry?.slope === 'sloped' ? 'sloped' : 'level',
+        pitch: finite(entry?.pitch),
+        rise: finite(entry?.rise),
+        run: finite(entry?.run),
+        fieldInches: finite(entry?.fieldInches),
+        curve: through ? 'arc' : '',
+        through,
+      };
+    });
     return {
       ...base,
       profile: String(raw.profile || '').slice(0, 80),

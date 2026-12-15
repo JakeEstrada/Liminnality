@@ -27,6 +27,8 @@ export type PlanObject = {
     rise?: number | null;
     run?: number | null;
     fieldInches?: number | null;
+    curve?: string;
+    through?: Point | null;
   }>;
   profile?: string;
   a?: Point;
@@ -120,6 +122,7 @@ export function snapPoint(
   y: number,
   radius: number,
 ): { x: number; y: number; snap: Snap } | null;
+export function arcPoints(a: Point, through: Point, b: Point, steps?: number): Point[];
 export function describeRail(
   rail: PlanObject,
   plan: FloorPlanDoc,

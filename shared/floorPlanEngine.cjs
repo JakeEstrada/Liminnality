@@ -351,6 +351,50 @@ function snapPoint(plan, x, y, radius) {
   return { x: best.x, y: best.y, snap: best.snap };
 }
 
+function arcBetween(a, through, b) {
+  const ax = Number(a?.x) || 0;
+  const ay = Number(a?.y) || 0;
+  const px = Number(through?.x) || 0;
+  const py = Number(through?.y) || 0;
+  const bx = Number(b?.x) || 0;
+  const by = Number(b?.y) || 0;
+  const d = 2 * (ax * (py - by) + px * (by - ay) + bx * (ay - py));
+  if (Math.abs(d) < 1e-6) return null;
+  const a2 = ax * ax + ay * ay;
+  const p2 = px * px + py * py;
+  const b2 = bx * bx + by * by;
+  const cx = (a2 * (py - by) + p2 * (by - ay) + b2 * (ay - py)) / d;
+  const cy = (a2 * (bx - px) + p2 * (ax - bx) + b2 * (px - ax)) / d;
+  const r = Math.hypot(ax - cx, ay - cy);
+  if (!(r > 0)) return null;
+  const aAng = Math.atan2(ay - cy, ax - cx);
+  const pAng = Math.atan2(py - cy, px - cx);
+  const bAng = Math.atan2(by - cy, bx - cx);
+  const turn = (from, to) => {
+    let delta = to - from;
+    while (delta < 0) delta += Math.PI * 2;
+    while (delta >= Math.PI * 2) delta -= Math.PI * 2;
+    return delta;
+  };
+  const ab = turn(aAng, bAng);
+  const delta = turn(aAng, pAng) <= ab + 1e-4 ? ab : ab - Math.PI * 2;
+  return { cx, cy, r, aAng, delta, length: Math.abs(delta) * r };
+}
+
+function arcPoints(a, through, b, steps) {
+  const arc = arcBetween(a, through, b);
+  const start = { x: Number(a?.x) || 0, y: Number(a?.y) || 0 };
+  const end = { x: Number(b?.x) || 0, y: Number(b?.y) || 0 };
+  if (!arc) return [start, end];
+  const n = Math.max(4, Number(steps) || 24);
+  const points = [];
+  for (let i = 0; i <= n; i += 1) {
+    const ang = arc.aAng + arc.delta * (i / n);
+    points.push({ x: arc.cx + arc.r * Math.cos(ang), y: arc.cy + arc.r * Math.sin(ang) });
+  }
+  return points;
+}
+
 function railSegments(rail) {
   const points = Array.isArray(rail?.points) ? rail.points : [];
   const given = Array.isArray(rail?.segments) ? rail.segments : [];
@@ -358,12 +402,17 @@ function railSegments(rail) {
   const segments = [];
   for (let i = 0; i < count; i += 1) {
     const source = given[i] || {};
+    const through = source.curve === 'arc' && source.through && Number.isFinite(Number(source.through.x)) && Number.isFinite(Number(source.through.y))
+      ? { x: Number(source.through.x), y: Number(source.through.y) }
+      : null;
     segments.push({
       slope: source.slope === 'sloped' ? 'sloped' : 'level',
       pitch: num(source.pitch),
       rise: num(source.rise),
       run: num(source.run),
       fieldInches: num(source.fieldInches),
+      curve: through ? 'arc' : '',
+      through,
     });
   }
   return segments;
@@ -375,7 +424,8 @@ function describeRail(rail, plan) {
   return railSegments(rail).map((segment, index) => {
     const a = points[index];
     const b = points[index + 1];
-    const px = Math.hypot((Number(b?.x) || 0) - (Number(a?.x) || 0), (Number(b?.y) || 0) - (Number(a?.y) || 0));
+    const arc = segment.curve === 'arc' && segment.through ? arcBetween(a, segment.through, b) : null;
+    const px = arc ? arc.length : Math.hypot((Number(b?.x) || 0) - (Number(a?.x) || 0), (Number(b?.y) || 0) - (Number(a?.y) || 0));
     const planInches = scale ? px / scale : null;
     let actualInches = null;
     let pending = null;
@@ -572,8 +622,9 @@ function buildHardwareSheet(plans, rules, options = {}) {
           return;
         }
         const profile = String(obj.profile || 'Rail').trim() || 'Rail';
+        const shape = (obj.segments || [])[segment.index]?.curve === 'arc' ? 'curve' : segment.slope;
         contributions.push({
-          description: `${profile} · ${segment.slope}`,
+          description: `${profile} · ${shape}`,
           partNumber: '',
           unit: 'in',
           quantity: segment.actualInches,
@@ -698,6 +749,8 @@ exports.mountingEdgeSegments = mountingEdgeSegments;
 exports.suggestMount = suggestMount;
 exports.resolvedMount = resolvedMount;
 exports.snapPoint = snapPoint;
+exports.arcBetween = arcBetween;
+exports.arcPoints = arcPoints;
 exports.railSegments = railSegments;
 exports.describeRail = describeRail;
 exports.translatePost = translatePost;
