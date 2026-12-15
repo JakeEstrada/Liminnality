@@ -58,6 +58,7 @@ function trackFloorPlanSave<T>(work: Promise<T>): Promise<T> {
 type Point = { x: number; y: number };
 type Tool =
   | 'select'
+  | 'move'
   | 'pan'
   | 'erase'
   | 'wall'
@@ -107,6 +108,7 @@ type CurveStep =
 
 const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
   { id: 'select', label: 'Select', key: 'Space' },
+  { id: 'move', label: 'Move', key: 'M' },
   { id: 'erase', label: 'Eraser', key: 'E' },
   { id: 'rail', label: 'Line', key: 'L' },
   { id: 'newel', label: 'Post', key: 'R' },
@@ -125,7 +127,7 @@ const TOOL_KEYS: Record<string, Tool> = {
   l: 'rail',
   r: 'newel',
   c: 'curve',
-  m: 'select',
+  m: 'move',
   h: 'pan',
 };
 
@@ -327,6 +329,7 @@ export default function FloorPlanWorkspace({
   const [jobFiles, setJobFiles] = useState<Array<{ _id: string; originalName?: string; mimetype?: string }>>([]);
   const [filePick, setFilePick] = useState('');
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const postEditorRef = useRef<HTMLDivElement | null>(null);
   const objectsRef = useRef(objects);
   const pastRef = useRef<PlanObject[][]>([]);
   const dragRef = useRef<{
@@ -734,24 +737,34 @@ export default function FloorPlanWorkspace({
     setSelectedId(null);
   }
 
-  function hitPad() {
+  function hitPad(pixels = 18) {
     const svg = svgRef.current;
-    if (!svg) return 18;
+    if (!svg) return pixels;
     const rect = svg.getBoundingClientRect();
     const width = svg.viewBox.baseVal.width || view.w || 1;
-    return Math.max(10, (18 / (rect.width || 1)) * width);
+    return Math.max(12, (pixels / (rect.width || 1)) * width);
+  }
+
+  function postHit(post: PlanObject, pt: Point, pad: number) {
+    const half = displayHalf(post, scale);
+    const x = post.x || 0;
+    const y = post.y || 0;
+    const name = String(post.name || 'Post');
+    const textWidth = Math.max(name.length, 12) * 8 + 16;
+    return pt.x >= x - half - pad
+      && pt.x <= x + half + textWidth + pad
+      && pt.y >= y - half - pad - 8
+      && pt.y <= y + Math.max(half, 18) + pad;
   }
 
   function hitTest(pt: Point) {
     const current = objectsRef.current;
     const pad = hitPad();
+    const postPad = hitPad(32);
     for (let i = current.length - 1; i >= 0; i -= 1) {
       const obj = current[i];
-      if (obj.type === 'post') {
-        const half = displayHalf(obj, scale) + pad;
-        if (Math.abs(pt.x - (obj.x || 0)) <= half && Math.abs(pt.y - (obj.y || 0)) <= half) {
-          return { id: obj.id, type: 'post' as const };
-        }
+      if (obj.type === 'post' && postHit(obj, pt, postPad)) {
+        return { id: obj.id, type: 'post' as const };
       }
     }
     for (const obj of current) {
@@ -846,16 +859,40 @@ export default function FloorPlanWorkspace({
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
+    if (tool === 'move') {
+      const hit = hitTest(pt);
+      setSelectedId(hit?.id || null);
+      setHighlight(hit ? [hit.id] : []);
+      setSelectedPoint(null);
+      if (!hit) return;
+      dragRef.current = {
+        kind: 'pending-move',
+        id: hit.id,
+        last: { x: event.clientX, y: event.clientY },
+        planLast: pt,
+        originX: event.clientX,
+        originY: event.clientY,
+        moved: false,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
     if (tool === 'select' || tool === 'newel') {
       const hit = hitTest(pt);
       if (tool === 'newel' && hit?.type !== 'post') return;
-      setSelectedId(hit?.id || null);
-      setHighlight(hit ? [hit.id] : []);
-      setSelectedPoint(hit && 'pointIndex' in hit ? hit.pointIndex ?? null : null);
+      if (hit) {
+        setSelectedId(hit.id);
+        setHighlight([hit.id]);
+        setSelectedPoint(hit && 'pointIndex' in hit ? hit.pointIndex ?? null : null);
+        if (tool === 'newel') ignoreClick.current = true;
+        return;
+      }
+      setSelectedId(null);
+      setHighlight([]);
+      setSelectedPoint(null);
+      if (tool === 'newel') return;
       dragRef.current = {
-        kind: hit ? 'pending-move' : 'pending-pan',
-        id: hit?.id,
-        index: hit && 'pointIndex' in hit ? hit.pointIndex : undefined,
+        kind: 'pending-pan',
         last: { x: event.clientX, y: event.clientY },
         planLast: pt,
         originX: event.clientX,
@@ -1242,6 +1279,9 @@ export default function FloorPlanWorkspace({
   }
 
   const selected = objects.find((obj) => obj.id === selectedId) || null;
+  useEffect(() => {
+    if (selected?.type === 'post') postEditorRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [selected?.id, selected?.type]);
   const previewPost = cursor && tool === 'newel' && selected?.type !== 'post'
     ? {
       id: 'preview',
@@ -1467,8 +1507,9 @@ export default function FloorPlanWorkspace({
             {tool === 'erase' ? ' · Click or drag across a railing, post, or landing you are not using' : ''}
             {tool === 'rail' ? ' · Click each point. Enter finishes. C curves the next part' : ''}
             {tool === 'curve' ? ' · Click the side you are going around, then where the rail comes out' : ''}
-            {tool === 'newel' ? ' · Click the plan to place a rectangular post' : ''}
-            {tool === 'select' ? ' · Click to highlight. Drag to move' : ''}
+            {tool === 'newel' ? ' · Click empty plan to place a post. Click a post to edit it' : ''}
+            {tool === 'select' ? ' · Click a post to edit it' : ''}
+            {tool === 'move' ? ' · Drag a post, rail, or landing' : ''}
             {tool === 'pan' ? ' · Drag to look around' : ''}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ flexBasis: '100%' }}>
@@ -1478,6 +1519,7 @@ export default function FloorPlanWorkspace({
       )}
 
       {activePlan && (tool === 'newel' || selected?.type === 'post') && (
+        <Box ref={postEditorRef}>
         <PostObjectCard
           posts={objects.filter((obj) => obj.type === 'post')}
           selectedId={selected?.type === 'post' ? selected.id : null}
@@ -1493,6 +1535,7 @@ export default function FloorPlanWorkspace({
           onDraft={(patch) => setPostDraft((current) => ({ ...current, ...patch }))}
           onPlaced={(patch) => updateSelected(patch)}
         />
+        </Box>
       )}
       {(tool === 'rail' || tool === 'curve') && (
         <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center' }}>
@@ -1528,7 +1571,7 @@ export default function FloorPlanWorkspace({
                 width="100%"
                 height="100%"
                 tabIndex={0}
-                style={{ touchAction: 'none', cursor: tool === 'erase' ? ERASE_CURSOR : tool === 'pan' ? 'grab' : tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
+                style={{ touchAction: 'none', cursor: tool === 'erase' ? ERASE_CURSOR : tool === 'pan' ? 'grab' : tool === 'move' ? 'move' : tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
@@ -1861,7 +1904,7 @@ function PostObjectCard({
   };
   const mount = placed ? resolvedMount(placed, plan) : null;
   return (
-    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1, mb: 1 }}>
+    <Box sx={{ border: '1px solid', borderColor: placed ? '#f9a825' : 'divider', borderRadius: 1, p: 1, mb: 1 }}>
       <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', alignItems: 'center', mb: 1 }}>
         {posts.map((post) => (
           <Button key={post.id} size="small" variant={post.id === selectedId ? 'contained' : 'text'} onClick={() => onPick(post.id)}>
@@ -1874,8 +1917,8 @@ function PostObjectCard({
       </Box>
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
         {placed
-          ? 'This post is on the plan. Rename it or change the post, material, model, size, and mount.'
-          : `Click the plan to place ${value.name || 'this post'}. The next one will be the following letter.`}
+          ? `Editing ${value.name || 'this post'}. Change the name, post, material, model, size, or mount. Press M, then drag, to move it.`
+          : `Click empty plan to place ${value.name || 'this post'}. Click a post already on the plan to edit it.`}
       </Typography>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
         <TextField size="small" label="Name" value={value.name} onChange={(event) => change({ name: event.target.value })} sx={{ width: 140 }} />
