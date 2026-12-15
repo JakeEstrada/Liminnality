@@ -1,0 +1,37 @@
+const mongoose = require('mongoose');
+const tenantScopePlugin = require('./plugins/tenantScopePlugin');
+
+const floorPlanSchema = new mongoose.Schema(
+  {
+    jobId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Job',
+      required: true,
+      index: true,
+    },
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 80,
+    },
+    background: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    calibration: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    objects: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+  },
+  { timestamps: true },
+);
+
+floorPlanSchema.plugin(tenantScopePlugin);
+floorPlanSchema.index({ jobId: 1, updatedAt: -1 });
+
+module.exports = mongoose.model('FloorPlan', floorPlanSchema);

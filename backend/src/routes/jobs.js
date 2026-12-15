@@ -2,6 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const router = express.Router();
 const { requireAuth } = require('../middleware/auth');
+const upload = require('../middleware/upload');
 const { previewWorksheet } = require('../controllers/worksheetController');
 
 const worksheetUpload = multer({
@@ -37,6 +38,16 @@ const {
 const { generateJobSummary } = require('../controllers/activityController');
 const { findSimilarJobs } = require('../controllers/jobSimilarityController');
 const { getJobMapPins, getJobGeoIssues } = require('../controllers/jobMapController');
+const {
+  listRules,
+  replaceRules,
+  listPlans,
+  createPlan,
+  updatePlan,
+  deletePlan,
+  uploadPlanBackground,
+  getPlanBackground,
+} = require('../controllers/floorPlanController');
 
 router.use(requireAuth);
 
@@ -60,6 +71,8 @@ router.get('/dead-estimates', getDeadEstimates); // Backward compatibility
 router.get('/archive', getArchivedJobs);
 router.get('/completed', getCompletedJobs);
 router.get('/referral-companies', getReferralCompanies);
+router.get('/floor-plan-rules', listRules);
+router.put('/floor-plan-rules', replaceRules);
 router.get('/dead-estimates/debug', require('../controllers/jobController').debugDeadEstimates);
 router.post('/dead-estimates/auto-move', autoMoveDeadEstimates);
 router.post('/archive-completed', archiveCompletedJobs);
@@ -70,6 +83,12 @@ router.post('/:id/archive', archiveJob);
 router.post('/:id/unarchive', unarchiveJob);
 router.post('/:id/reopen-from-completed', reopenFromCompleted);
 router.post('/:id/summary', generateJobSummary);
+router.get('/:id/floor-plans', listPlans);
+router.post('/:id/floor-plans', createPlan);
+router.patch('/:id/floor-plans/:planId', updatePlan);
+router.delete('/:id/floor-plans/:planId', deletePlan);
+router.post('/:id/floor-plans/:planId/background', upload.single('file'), uploadPlanBackground);
+router.get('/:id/floor-plans/:planId/background', getPlanBackground);
 router.get('/:id', getJob);
 router.patch('/:id', updateJob);
 router.post('/:id/move-stage', moveJobStage);

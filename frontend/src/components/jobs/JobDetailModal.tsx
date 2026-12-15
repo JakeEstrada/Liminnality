@@ -4,6 +4,7 @@
  */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import InfoTip from '../common/InfoTip';
+import FloorPlanWorkspace from '../../floorPlan/FloorPlanWorkspace';
 import { Link as RouterLink, useLocation } from 'react-router-dom';
 import {
   Dialog,
@@ -192,10 +193,11 @@ export const JOB_MODAL_TAB = {
   payments: 3,
   files: 4,
   notes: 5,
+  floorPlans: 6,
 };
 
 function resolveJobModalTab(tab) {
-  if (typeof tab === 'number' && tab >= 0 && tab <= 5) return tab;
+  if (typeof tab === 'number' && tab >= 0 && tab <= 6) return tab;
   if (typeof tab === 'string' && tab in JOB_MODAL_TAB) return JOB_MODAL_TAB[tab];
   return JOB_MODAL_TAB.overview;
 }
@@ -1580,6 +1582,7 @@ function JobDetailModal({
           <Tab label="Payments" />
           <Tab label="Files" />
           <Tab label="Notes" />
+          <Tab label="Floor Plans" />
         </Tabs>
       </Box>
 
@@ -2275,6 +2278,10 @@ function JobDetailModal({
             </Box>
             </>
           </Box>
+        )}
+
+        {activeTab === JOB_MODAL_TAB.floorPlans && (
+          <FloorPlanWorkspace job={job} />
         )}
 
         {activeTab === JOB_MODAL_TAB.notes && (

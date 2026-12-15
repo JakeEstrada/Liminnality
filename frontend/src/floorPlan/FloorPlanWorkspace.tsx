@@ -1,0 +1,1668 @@
+/**
+ * Floor plan editor inside the job modal.
+ * Geometry is saved on the job. Hardware quantities come from the shared engine.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { HardwareRule, HardwareSheet, PlanObject } from '@paarth/floor-plan-engine';
+import {
+  buildHardwareSheet,
+  describeRail,
+  drawPxPerInch,
+  flightCorners,
+  formatInches,
+  mountingEdgeSegments,
+  omitObject,
+  parseDistanceToInches,
+  pxPerInch,
+  resolvedMount,
+  snapPoint,
+  suggestMount,
+  translatePost,
+  treadLines,
+} from '@paarth/floor-plan-engine';
+import * as pdfjs from 'pdfjs-dist';
+import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import {
+  Alert,
+  Box,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
+  IconButton,
+  MenuItem,
+  Switch,
+  TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Typography,
+} from '@mui/material';
+import { CloseFullscreen, OpenInFull, Undo } from '@mui/icons-material';
+import toast from 'react-hot-toast';
+import api from '../utils/axios';
+import { useAuth } from '../context/AuthContext';
+
+pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
+
+type Point = { x: number; y: number };
+type Tool =
+  | 'select'
+  | 'pan'
+  | 'wall'
+  | 'landing'
+  | 'flight'
+  | 'newel'
+  | 'waterfall'
+  | 'rail'
+  | 'mountEdge'
+  | 'calibrate'
+  | 'fitting';
+
+type PlanRecord = {
+  id: string;
+  name: string;
+  background: {
+    fileId: string;
+    page: number;
+    locked?: boolean;
+    width?: number | null;
+    height?: number | null;
+  } | null;
+  calibration: { a: Point; b: Point; inches: number } | null;
+  objects: PlanObject[];
+};
+
+type DraftPoint = Point & { snap?: { kind?: string; targetId?: string; style?: string; fittingKey?: string; fittingKind?: string } | null };
+type RailDraft = {
+  points: DraftPoint[];
+  segments: Array<{ slope: string; pitch?: number | null; rise?: number | null; run?: number | null; fieldInches?: number | null }>;
+  preview: DraftPoint | null;
+  dragging: boolean;
+};
+
+const TOOLS: Array<{ id: Tool; label: string }> = [
+  { id: 'select', label: 'Select' },
+  { id: 'pan', label: 'Pan' },
+  { id: 'wall', label: 'Wall' },
+  { id: 'landing', label: 'Landing' },
+  { id: 'flight', label: 'Stair flight' },
+  { id: 'newel', label: 'Newel Posts' },
+  { id: 'waterfall', label: 'Waterfall Posts' },
+  { id: 'rail', label: 'Railing' },
+  { id: 'mountEdge', label: 'Mark mounting edge' },
+  { id: 'fitting', label: 'Fitting' },
+  { id: 'calibrate', label: 'Calibrate' },
+];
+
+function uid() {
+  return crypto.randomUUID();
+}
+
+function planPoint(event: { clientX: number; clientY: number }, svg: SVGSVGElement) {
+  const rect = svg.getBoundingClientRect();
+  const view = svg.viewBox.baseVal;
+  const width = rect.width || 1;
+  const height = rect.height || 1;
+  return {
+    x: view.x + ((event.clientX - rect.left) / width) * view.width,
+    y: view.y + ((event.clientY - rect.top) / height) * view.height,
+  };
+}
+
+function pointInPoly(pt: Point, corners: Point[]) {
+  let inside = false;
+  for (let i = 0, j = corners.length - 1; i < corners.length; j = i, i += 1) {
+    const yi = corners[i].y;
+    const yj = corners[j].y;
+    const intersect = yi > pt.y !== yj > pt.y
+      && pt.x < ((corners[j].x - corners[i].x) * (pt.y - yi)) / (yj - yi || 0.00001) + corners[i].x;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function distToSegment(pt: Point, a: Point, b: Point) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 ? ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(pt.x - (a.x + dx * t), pt.y - (a.y + dy * t));
+}
+
+function displayHalf(post: PlanObject, scale: number | null) {
+  const side = Number(post.footprint?.w);
+  if (scale && side > 0) return (side / 2) * scale;
+  return 18;
+}
+
+function moveObject(objects: PlanObject[], id: string, dx: number, dy: number) {
+  return objects.map((obj) => {
+    if (obj.id !== id) return obj;
+    if (obj.type === 'post') return translatePost(objects, id, dx, dy).find((item) => item.id === id) || obj;
+    if (obj.type === 'flight' || obj.type === 'fitting') {
+      return { ...obj, x: (obj.x || 0) + dx, y: (obj.y || 0) + dy };
+    }
+    if (obj.type === 'mountEdge' && obj.a && obj.b) {
+      return {
+        ...obj,
+        a: { x: obj.a.x + dx, y: obj.a.y + dy },
+        b: { x: obj.b.x + dx, y: obj.b.y + dy },
+      };
+    }
+    if (obj.points) {
+      return {
+        ...obj,
+        points: obj.points.map((point) => (
+          point.snap?.kind === 'post'
+            ? point
+            : { ...point, x: point.x + dx, y: point.y + dy }
+        )),
+      };
+    }
+    return obj;
+  });
+}
+
+function moveFreeGeometry(objects: PlanObject[], id: string, dx: number, dy: number) {
+  const target = objects.find((obj) => obj.id === id);
+  if (!target) return objects;
+  if (target.type === 'post') return translatePost(objects, id, dx, dy);
+  if (target.type === 'rail') {
+    const postIds = new Set(
+      (target.points || []).map((point) => (point.snap?.kind === 'post' ? point.snap.targetId : '')).filter(Boolean),
+    );
+    let next = objects;
+    postIds.forEach((postId) => {
+      next = translatePost(next, postId, dx, dy);
+    });
+    return next.map((obj) => {
+      if (obj.id !== id || obj.type !== 'rail') return obj;
+      return {
+        ...obj,
+        points: (obj.points || []).map((point) => (
+          point.snap?.kind === 'post' ? point : { ...point, x: point.x + dx, y: point.y + dy }
+        )),
+      };
+    });
+  }
+  return moveObject(objects, id, dx, dy);
+}
+
+function esc(value: unknown) {
+  return String(value ?? '').replace(/[&<>"]/g, (char) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[char] || char
+  ));
+}
+
+export default function FloorPlanWorkspace({ job }: { job: { _id?: string; title?: string } }) {
+  const { user, isAdmin } = useAuth();
+  const canEditRules = Boolean(isAdmin() || user?.role === 'manager');
+  const jobId = job?._id;
+  const [plans, setPlans] = useState<PlanRecord[]>([]);
+  const [rules, setRules] = useState<HardwareRule[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [objects, setObjects] = useState<PlanObject[]>([]);
+  const [calibration, setCalibration] = useState<PlanRecord['calibration']>(null);
+  const [name, setName] = useState('');
+  const [background, setBackground] = useState<PlanRecord['background']>(null);
+  const [scope, setScope] = useState<'plan' | 'job'>('plan');
+  const [tool, setTool] = useState<Tool>('select');
+  const [expanded, setExpanded] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedPoint, setSelectedPoint] = useState<number | null>(null);
+  const [highlight, setHighlight] = useState<string[]>([]);
+  const [cursor, setCursor] = useState<Point | null>(null);
+  const [railDraft, setRailDraft] = useState<RailDraft | null>(null);
+  const [wallDraft, setWallDraft] = useState<Point[] | null>(null);
+  const [rubber, setRubber] = useState<{ kind: Tool; start: Point; current: Point } | null>(null);
+  const [postDraft, setPostDraft] = useState({ model: '', material: 'wood', w: '', d: '' });
+  const [railProfile, setRailProfile] = useState('');
+  const [fittingKind, setFittingKind] = useState('');
+  const [view, setView] = useState({ x: -40, y: -40, w: 1400, h: 900 });
+  const [bg, setBg] = useState<{ url: string; width: number; height: number; pages: number } | null>(null);
+  const [calPoints, setCalPoints] = useState<Point[]>([]);
+  const [calOpen, setCalOpen] = useState(false);
+  const [calText, setCalText] = useState('');
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [ruleDraft, setRuleDraft] = useState<HardwareRule[]>([]);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const objectsRef = useRef(objects);
+  const pastRef = useRef<PlanObject[][]>([]);
+  const dragRef = useRef<{ kind: string; id?: string; index?: number; last: Point; view?: typeof view } | null>(null);
+  const ignoreClick = useRef(false);
+  const railRef = useRef(railDraft);
+  const profileRef = useRef(railProfile);
+  objectsRef.current = objects;
+  railRef.current = railDraft;
+  profileRef.current = railProfile;
+
+  const activePlan = plans.find((plan) => plan.id === activeId) || null;
+
+  useEffect(() => {
+    if (!jobId) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [planRes, ruleRes] = await Promise.all([
+          api.get(`/jobs/${jobId}/floor-plans`),
+          api.get('/jobs/floor-plan-rules'),
+        ]);
+        if (cancelled) return;
+        const nextPlans = planRes.data.plans || [];
+        setPlans(nextPlans);
+        setRules(ruleRes.data.rules || []);
+        const first = nextPlans[0];
+        if (first) {
+          setActiveId(first.id);
+          setObjects(first.objects || []);
+          setCalibration(first.calibration || null);
+          setBackground(first.background || null);
+          setName(first.name || '');
+        }
+      } catch (error) {
+        toast.error(error?.response?.data?.error || 'Could not open floor plans');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId]);
+
+  useEffect(() => {
+    if (!dirty || !jobId || !activeId) return undefined;
+    const planId = activeId;
+    const handle = setTimeout(async () => {
+      setSaving(true);
+      try {
+        const response = await api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
+          name,
+          calibration,
+          objects: objectsRef.current,
+          background,
+        });
+        setPlans((prev) => prev.map((plan) => (plan.id === planId ? response.data.plan : plan)));
+        setDirty(false);
+      } catch (error) {
+        toast.error(error?.response?.data?.error || 'Could not save the floor plan');
+      } finally {
+        setSaving(false);
+      }
+    }, 500);
+    return () => clearTimeout(handle);
+  }, [dirty, objects, calibration, name, background, activeId, jobId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let blobUrl = '';
+    async function loadBackground() {
+      if (!jobId || !activeId || !background?.fileId) {
+        setBg(null);
+        return;
+      }
+      try {
+        const response = await api.get(`/jobs/${jobId}/floor-plans/${activeId}/background`, { responseType: 'blob' });
+        if (cancelled) return;
+        const blob: Blob = response.data;
+        if (blob.type === 'application/pdf') {
+          const data = new Uint8Array(await blob.arrayBuffer());
+          const pdf = await pdfjs.getDocument({ data }).promise;
+          if (cancelled) return;
+          const pageNumber = Math.min((background.page || 0) + 1, pdf.numPages);
+          const page = await pdf.getPage(pageNumber);
+          const viewport = page.getViewport({ scale: 1.4 });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.floor(viewport.width);
+          canvas.height = Math.floor(viewport.height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          if (cancelled) return;
+          setBg({
+            url: canvas.toDataURL('image/png'),
+            width: canvas.width,
+            height: canvas.height,
+            pages: pdf.numPages,
+          });
+        } else {
+          blobUrl = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            if (!cancelled) {
+              setBg({ url: blobUrl, width: img.naturalWidth, height: img.naturalHeight, pages: 1 });
+            }
+          };
+          img.src = blobUrl;
+        }
+      } catch {
+        if (!cancelled) setBg(null);
+      }
+    }
+    loadBackground();
+    return () => {
+      cancelled = true;
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [jobId, activeId, background?.fileId, background?.page]);
+
+  const livePlan: PlanRecord = {
+    id: activeId || '',
+    name,
+    background,
+    calibration,
+    objects,
+  };
+  const scale = pxPerInch(livePlan);
+  const drawScale = drawPxPerInch(livePlan);
+  const livePlans = plans.map((plan) => (
+    plan.id === activeId ? { ...plan, name, calibration, objects, background } : plan
+  ));
+  const sheet: HardwareSheet = useMemo(
+    () => buildHardwareSheet(livePlans, rules, scope === 'plan' ? { planId: activeId } : {}),
+    [livePlans, rules, scope, activeId],
+  );
+
+  function mutate(next: PlanObject[], record = true) {
+    if (record) pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
+    objectsRef.current = next;
+    setObjects(next);
+    setDirty(true);
+  }
+
+  function undo() {
+    const prev = pastRef.current[pastRef.current.length - 1];
+    if (!prev) return;
+    pastRef.current = pastRef.current.slice(0, -1);
+    objectsRef.current = prev;
+    setObjects(prev);
+    setDirty(true);
+  }
+
+  function chooseTool(next: Tool) {
+    setTool(next);
+    setRailDraft(null);
+    setWallDraft(null);
+    setRubber(null);
+    setCalPoints([]);
+  }
+
+  async function createPlan() {
+    if (!jobId) return;
+    const response = await api.post(`/jobs/${jobId}/floor-plans`, { name: plans.length ? `Plan ${plans.length + 1}` : 'Main stair' });
+    const plan = response.data.plan as PlanRecord;
+    setPlans((prev) => [...prev, plan]);
+    openPlan(plan);
+  }
+
+  async function persist(planId: string) {
+    if (!jobId || !planId) return;
+    const response = await api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
+      name,
+      calibration,
+      objects: objectsRef.current,
+      background,
+    });
+    setPlans((prev) => prev.map((plan) => (plan.id === planId ? response.data.plan : plan)));
+    setDirty(false);
+  }
+
+  async function openPlan(plan: PlanRecord) {
+    if (dirty && activeId && activeId !== plan.id) {
+      try {
+        await persist(activeId);
+      } catch (error) {
+        toast.error(error?.response?.data?.error || 'Could not save the floor plan');
+      }
+    }
+    setActiveId(plan.id);
+    setObjects(plan.objects || []);
+    objectsRef.current = plan.objects || [];
+    setCalibration(plan.calibration || null);
+    setBackground(plan.background || null);
+    setName(plan.name || '');
+    setDirty(false);
+    setSelectedId(null);
+    setSelectedPoint(null);
+    pastRef.current = [];
+    setRailDraft(null);
+    setWallDraft(null);
+  }
+
+  async function removePlan() {
+    if (!jobId || !activeId) return;
+    if (!window.confirm('Delete this floor plan?')) return;
+    await api.delete(`/jobs/${jobId}/floor-plans/${activeId}`);
+    const rest = plans.filter((plan) => plan.id !== activeId);
+    setPlans(rest);
+    if (rest[0]) openPlan(rest[0]);
+    else {
+      setActiveId(null);
+      setObjects([]);
+      setName('');
+      setBackground(null);
+    }
+  }
+
+  function snapped(pt: Point) {
+    const svg = svgRef.current;
+    const radius = svg ? (14 * view.w) / (svg.clientWidth || 1) : 14;
+    return snapPoint(livePlan, pt.x, pt.y, radius) || { x: pt.x, y: pt.y, snap: null };
+  }
+
+  function finishRail(dropLast: boolean) {
+    const draft = railRef.current;
+    if (!draft) return;
+    let points = draft.points.slice();
+    let segments = draft.segments.slice();
+    if (dropLast && points.length > 2) {
+      points = points.slice(0, -1);
+      segments = segments.slice(0, -1);
+    }
+    while (points.length > 2) {
+      const last = points[points.length - 1];
+      const prev = points[points.length - 2];
+      if (Math.hypot(last.x - prev.x, last.y - prev.y) >= 2) break;
+      points = points.slice(0, -1);
+      segments = segments.slice(0, -1);
+    }
+    if (points.length >= 2) {
+      mutate([
+        ...objectsRef.current,
+        {
+          id: uid(),
+          type: 'rail',
+          profile: profileRef.current,
+          points,
+          segments: segments.slice(0, points.length - 1),
+        } as PlanObject,
+      ]);
+    }
+    setRailDraft(null);
+  }
+
+  function finishWall(dropLast: boolean) {
+    if (!wallDraft) return;
+    let points = wallDraft;
+    if (dropLast && points.length > 2) points = points.slice(0, -1);
+    if (points.length >= 2) {
+      mutate([...objectsRef.current, { id: uid(), type: 'wall', points, mountingEdges: [] }]);
+    }
+    setWallDraft(null);
+  }
+
+  function placePost(pt: Point, kind: 'newel' | 'waterfall') {
+    const w = Number(postDraft.w);
+    const d = Number(postDraft.d);
+    mutate([
+      ...objectsRef.current,
+      {
+        id: uid(),
+        type: 'post',
+        kind,
+        material: postDraft.material,
+        model: postDraft.model,
+        mountMode: 'auto',
+        x: pt.x,
+        y: pt.y,
+        footprint: { w: w > 0 ? w : null, d: d > 0 ? d : null },
+      },
+    ]);
+  }
+
+  function removeSelected() {
+    if (selectedPoint != null && selectedId) {
+      const rail = objectsRef.current.find((obj) => obj.id === selectedId && obj.type === 'rail');
+      if (rail?.points && rail.points.length > 2) {
+        const points = rail.points.filter((_, index) => index !== selectedPoint);
+        const dropAt = selectedPoint === 0 ? 0 : selectedPoint - 1;
+        const segments = (rail.segments || []).filter((_, index) => index !== dropAt);
+        mutate(objectsRef.current.map((obj) => (
+          obj.id === rail.id ? { ...obj, points, segments: segments.slice(0, points.length - 1) } : obj
+        )));
+        setSelectedPoint(null);
+      }
+      return;
+    }
+    if (!selectedId) return;
+    const next = omitObject(objectsRef.current, selectedId)
+      .filter((obj) => !(obj.type === 'fitting' && obj.railId === selectedId));
+    mutate(next);
+    setSelectedId(null);
+  }
+
+  function hitTest(pt: Point) {
+    const current = objectsRef.current;
+    for (let i = current.length - 1; i >= 0; i -= 1) {
+      const obj = current[i];
+      if (obj.type === 'post') {
+        const half = displayHalf(obj, scale);
+        if (Math.abs(pt.x - (obj.x || 0)) <= half && Math.abs(pt.y - (obj.y || 0)) <= half) {
+          return { id: obj.id, type: 'post' as const };
+        }
+      }
+    }
+    for (const obj of current) {
+      if (obj.type === 'rail') {
+        for (let index = 0; index < (obj.points || []).length; index += 1) {
+          const point = obj.points![index];
+          if (Math.hypot(point.x - pt.x, point.y - pt.y) <= 8) {
+            return { id: obj.id, type: 'rail' as const, pointIndex: index };
+          }
+        }
+      }
+      if (obj.type === 'fitting' && Math.hypot((obj.x || 0) - pt.x, (obj.y || 0) - pt.y) <= 10) {
+        return { id: obj.id, type: 'fitting' as const };
+      }
+    }
+    for (const obj of current) {
+      if (obj.type === 'flight' && pointInPoly(pt, flightCorners(obj, drawScale))) return { id: obj.id, type: 'flight' as const };
+      if (obj.type === 'landing' && obj.points && pointInPoly(pt, obj.points)) return { id: obj.id, type: 'landing' as const };
+      if (obj.type === 'rail' && obj.points) {
+        for (let index = 0; index < obj.points.length - 1; index += 1) {
+          if (distToSegment(pt, obj.points[index], obj.points[index + 1]) <= 8) {
+            return { id: obj.id, type: 'rail' as const };
+          }
+        }
+      }
+      if (obj.type === 'wall' && obj.points) {
+        for (let index = 0; index < obj.points.length - 1; index += 1) {
+          if (distToSegment(pt, obj.points[index], obj.points[index + 1]) <= 8) {
+            return { id: obj.id, type: 'wall' as const };
+          }
+        }
+      }
+      if (obj.type === 'mountEdge' && obj.a && obj.b && distToSegment(pt, obj.a, obj.b) <= 8) {
+        return { id: obj.id, type: 'mountEdge' as const };
+      }
+    }
+    return null;
+  }
+
+  function onPointerDown(event: React.PointerEvent<SVGSVGElement>) {
+    if (!svgRef.current || event.button === 2) return;
+    const pt = planPoint(event, svgRef.current);
+    if (event.button === 1 || tool === 'pan') {
+      dragRef.current = { kind: 'pan', last: { x: event.clientX, y: event.clientY } };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (tool === 'rail' && !railRef.current) {
+      const at = snapped(pt);
+      setRailDraft({
+        points: [{ x: at.x, y: at.y, snap: at.snap }],
+        segments: [],
+        preview: { x: at.x, y: at.y },
+        dragging: true,
+      });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (tool === 'landing' || tool === 'mountEdge') {
+      setRubber({ kind: tool, start: pt, current: pt });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (tool === 'select') {
+      const hit = hitTest(pt);
+      setSelectedId(hit?.id || null);
+      setSelectedPoint(hit && 'pointIndex' in hit ? hit.pointIndex ?? null : null);
+      if (hit) {
+        pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
+        dragRef.current = {
+          kind: hit && 'pointIndex' in hit && hit.pointIndex != null ? 'point' : 'object',
+          id: hit.id,
+          index: 'pointIndex' in hit ? hit.pointIndex : undefined,
+          last: pt,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }
+    }
+  }
+
+  function onPointerMove(event: React.PointerEvent<SVGSVGElement>) {
+    if (!svgRef.current) return;
+    const pt = planPoint(event, svgRef.current);
+    setCursor(pt);
+    const drag = dragRef.current;
+    if (drag?.kind === 'pan') {
+      const svg = svgRef.current;
+      const rect = svg.getBoundingClientRect();
+      const dx = ((event.clientX - drag.last.x) / (rect.width || 1)) * view.w;
+      const dy = ((event.clientY - drag.last.y) / (rect.height || 1)) * view.h;
+      drag.last = { x: event.clientX, y: event.clientY };
+      setView((current) => ({ ...current, x: current.x - dx, y: current.y - dy }));
+      return;
+    }
+    if (rubber) {
+      setRubber({ ...rubber, current: pt });
+      return;
+    }
+    if (railRef.current) {
+      const at = snapped(pt);
+      setRailDraft((draft) => (draft ? { ...draft, preview: { x: at.x, y: at.y, snap: at.snap } } : draft));
+      return;
+    }
+    if (drag?.id && drag.last) {
+      const dx = pt.x - drag.last.x;
+      const dy = pt.y - drag.last.y;
+      drag.last = pt;
+      if (drag.kind === 'point' && drag.index != null) {
+        const rail = objectsRef.current.find((obj) => obj.id === drag.id);
+        const point = rail?.points?.[drag.index];
+        if (point?.snap?.kind === 'post') {
+          const next = translatePost(objectsRef.current, point.snap.targetId, dx, dy);
+          objectsRef.current = next;
+          setObjects(next);
+          setDirty(true);
+        } else if (rail) {
+          const next = objectsRef.current.map((obj) => {
+            if (obj.id !== rail.id || !obj.points) return obj;
+            return {
+              ...obj,
+              points: obj.points.map((entry, index) => (
+                index === drag.index ? { ...entry, x: entry.x + dx, y: entry.y + dy, snap: null } : entry
+              )),
+            };
+          });
+          objectsRef.current = next;
+          setObjects(next);
+          setDirty(true);
+        }
+      } else {
+        const next = moveFreeGeometry(objectsRef.current, drag.id, dx, dy);
+        objectsRef.current = next;
+        setObjects(next);
+        setDirty(true);
+      }
+    }
+  }
+
+  function onPointerUp(event: React.PointerEvent<SVGSVGElement>) {
+    const pt = svgRef.current ? planPoint(event, svgRef.current) : null;
+    if (railRef.current?.dragging && pt) {
+      const at = snapped(pt);
+      const start = railRef.current.points[0];
+      if (Math.hypot(at.x - start.x, at.y - start.y) < 4) setRailDraft(null);
+      else {
+        ignoreClick.current = true;
+        setRailDraft({
+          points: [start, { x: at.x, y: at.y, snap: at.snap }],
+          segments: [{ slope: 'level' }],
+          preview: { x: at.x, y: at.y },
+          dragging: false,
+        });
+      }
+    }
+    if (rubber && pt) {
+      const { start, kind } = rubber;
+      if (Math.hypot(pt.x - start.x, pt.y - start.y) > 4) {
+        if (kind === 'mountEdge') {
+          mutate([...objectsRef.current, { id: uid(), type: 'mountEdge', a: start, b: pt }]);
+        } else if (kind === 'landing') {
+          mutate([...objectsRef.current, {
+            id: uid(),
+            type: 'landing',
+            mountingEdges: [],
+            points: [
+              { x: start.x, y: start.y },
+              { x: pt.x, y: start.y },
+              { x: pt.x, y: pt.y },
+              { x: start.x, y: pt.y },
+            ],
+          }]);
+        }
+      }
+      setRubber(null);
+    }
+    dragRef.current = null;
+  }
+
+  function onClick(event: React.MouseEvent<SVGSVGElement>) {
+    if (!svgRef.current) return;
+    if (ignoreClick.current) {
+      ignoreClick.current = false;
+      return;
+    }
+    const pt = planPoint(event, svgRef.current);
+    if (tool === 'newel' || tool === 'waterfall') {
+      placePost(pt, tool);
+      return;
+    }
+    if (tool === 'flight') {
+      mutate([...objectsRef.current, {
+        id: uid(),
+        type: 'flight',
+        x: pt.x,
+        y: pt.y,
+        rotation: -90,
+        widthIn: 42,
+        lengthIn: 120,
+        treadCount: 12,
+        mountingEdges: [],
+      }]);
+      return;
+    }
+    if (tool === 'wall') {
+      setWallDraft((draft) => [...(draft || []), pt]);
+      return;
+    }
+    if (tool === 'rail' && railRef.current && !railRef.current.dragging && event.detail === 1) {
+      const at = snapped(pt);
+      setRailDraft((draft) => (draft ? {
+        ...draft,
+        points: [...draft.points, { x: at.x, y: at.y, snap: at.snap }],
+        segments: [...draft.segments, { slope: 'level' }],
+        preview: { x: at.x, y: at.y },
+      } : draft));
+      return;
+    }
+    if (tool === 'calibrate') {
+      const next = [...calPoints, pt].slice(-2);
+      setCalPoints(next);
+      if (next.length === 2) setCalOpen(true);
+      return;
+    }
+    if (tool === 'fitting') {
+      let best: { rail: PlanObject; d: number; x: number; y: number } | null = null;
+      objectsRef.current.forEach((obj) => {
+        if (obj.type !== 'rail' || !obj.points) return;
+        for (let index = 0; index < obj.points.length - 1; index += 1) {
+          const a = obj.points[index];
+          const b = obj.points[index + 1];
+          const d = distToSegment(pt, a, b);
+          if (d < 16 && (!best || d < best.d)) {
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const len2 = dx * dx + dy * dy || 1;
+            let t = ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2;
+            t = Math.max(0, Math.min(1, t));
+            best = { rail: obj, d, x: a.x + dx * t, y: a.y + dy * t };
+          }
+        }
+      });
+      if (best) {
+        mutate([...objectsRef.current, {
+          id: uid(),
+          type: 'fitting',
+          x: best.x,
+          y: best.y,
+          railId: best.rail.id,
+          fittingKind,
+          sharedKey: '',
+        }]);
+      }
+    }
+  }
+
+  const zoomRef = useRef<(event: WheelEvent) => void>(() => {});
+  zoomRef.current = (event: WheelEvent) => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    event.preventDefault();
+    const pt = planPoint(event, svg);
+    const factor = event.deltaY > 0 ? 1.12 : 0.88;
+    setView((current) => {
+      const w = current.w * factor;
+      const h = current.h * factor;
+      return {
+        w,
+        h,
+        x: pt.x - ((pt.x - current.x) / current.w) * w,
+        y: pt.y - ((pt.y - current.y) / current.h) * h,
+      };
+    });
+  };
+
+  async function onUpload(file: File | null) {
+    if (!file || !jobId || !activeId) return;
+    const body = new FormData();
+    body.append('file', file);
+    try {
+      const response = await api.post(`/jobs/${jobId}/floor-plans/${activeId}/background`, body);
+      const plan = response.data.plan as PlanRecord;
+      setPlans((prev) => prev.map((item) => (item.id === plan.id ? plan : item)));
+      setBackground(plan.background);
+      setDirty(false);
+    } catch (error) {
+      toast.error(error?.response?.data?.error || 'Could not upload that plan');
+    }
+  }
+
+  function updateSelected(patch: Partial<PlanObject>) {
+    if (!selectedId) return;
+    mutate(objects.map((obj) => (obj.id === selectedId ? { ...obj, ...patch } : obj)));
+  }
+
+  function printSheet() {
+    const scopeLabel = scope === 'job' ? 'Whole job' : (name || 'Plan');
+    const lineRows = sheet.lines.map((line) => `
+      <tr>
+        <td>${esc(line.description)}</td>
+        <td>${esc(line.partNumber)}</td>
+        <td>${esc(line.quantity)} ${esc(line.unit)}</td>
+        <td>${esc([...new Set(line.sources.map((source) => source.planName))].join(', '))}</td>
+      </tr>`).join('');
+    const reviewRows = sheet.unresolved.map((item) => `
+      <tr>
+        <td>${esc(item.planName)}</td>
+        <td>${esc(item.reason || 'Needs review')}</td>
+      </tr>`).join('');
+    const html = `<!DOCTYPE html><html><head><title>${esc(job?.title || 'Floor plan')}</title>
+      <style>
+        body { font-family: Arial, sans-serif; color: #000; margin: 24px; }
+        h1 { font-size: 20px; margin: 0 0 4px; }
+        table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+        th, td { border: 1px solid #000; padding: 6px 8px; text-align: left; font-size: 12px; }
+        th { background: #f2f2f2; }
+      </style></head><body>
+      <h1>${esc(job?.title || 'Job')}</h1>
+      <p>Hardware sheet · ${esc(scopeLabel)}</p>
+      <table><thead><tr><th>Description</th><th>Part</th><th>Quantity</th><th>Plan</th></tr></thead>
+      <tbody>${lineRows || '<tr><td colspan="4">No counted hardware yet.</td></tr>'}</tbody></table>
+      <h2>Needs review</h2>
+      <table><thead><tr><th>Plan</th><th>Item</th></tr></thead>
+      <tbody>${reviewRows || '<tr><td colspan="2">Nothing waiting.</td></tr>'}</tbody></table>
+      </body></html>`;
+    const popup = window.open('', '_blank', 'noopener,noreferrer');
+    if (!popup) {
+      toast.error('Allow pop-ups to print the hardware sheet');
+      return;
+    }
+    popup.document.write(html);
+    popup.document.close();
+    popup.focus();
+    popup.print();
+  }
+
+  const selected = objects.find((obj) => obj.id === selectedId) || null;
+  const previewPost = cursor && (tool === 'newel' || tool === 'waterfall')
+    ? {
+      id: 'preview',
+      type: 'post',
+      kind: tool,
+      material: postDraft.material,
+      model: postDraft.model,
+      mountMode: 'auto',
+      x: cursor.x,
+      y: cursor.y,
+      footprint: { w: Number(postDraft.w) || null, d: Number(postDraft.d) || null },
+    }
+    : null;
+  const previewMount = previewPost ? suggestMount(previewPost, livePlan) : null;
+  const edges = mountingEdgeSegments(livePlan);
+  const grid = 12 * drawScale;
+
+  const actionsRef = useRef({
+    finishRail,
+    finishWall: () => finishWall(false),
+    undo,
+    removeSelected,
+    chooseTool,
+    hasWall: Boolean(wallDraft),
+    hasSelection: Boolean(selectedId),
+  });
+  actionsRef.current = {
+    finishRail,
+    finishWall: () => finishWall(false),
+    undo,
+    removeSelected,
+    chooseTool,
+    hasWall: Boolean(wallDraft),
+    hasSelection: Boolean(selectedId),
+  };
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (event.key === 'Escape') {
+        actionsRef.current.chooseTool('select');
+      } else if (event.key === 'Enter') {
+        actionsRef.current.finishRail(false);
+        if (actionsRef.current.hasWall) actionsRef.current.finishWall();
+      } else if ((event.key === 'Delete' || event.key === 'Backspace') && actionsRef.current.hasSelection) {
+        actionsRef.current.removeSelected();
+        event.preventDefault();
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+        actionsRef.current.undo();
+        event.preventDefault();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return undefined;
+    const onWheel = (event: WheelEvent) => zoomRef.current(event);
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, [activeId, expanded]);
+
+  const layout = (
+    <Box
+      sx={{ height: expanded ? '100%' : 680, display: 'flex', flexDirection: 'column', minHeight: 0 }}
+      tabIndex={-1}
+    >
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center', mb: 1 }}>
+        <TextField
+          select
+          size="small"
+          label="Plan"
+          value={activeId || ''}
+          onChange={(event) => {
+            const plan = plans.find((item) => item.id === event.target.value);
+            if (plan) openPlan(plan);
+          }}
+          sx={{ minWidth: 180 }}
+        >
+          {plans.map((plan) => <MenuItem key={plan.id} value={plan.id}>{plan.name}</MenuItem>)}
+        </TextField>
+        <Button size="small" variant="outlined" onClick={createPlan}>New plan</Button>
+        {activePlan && (
+          <TextField
+            size="small"
+            label="Name"
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+              setDirty(true);
+            }}
+            sx={{ width: 180 }}
+          />
+        )}
+        {activePlan && <Button size="small" color="error" onClick={removePlan}>Delete plan</Button>}
+        <ToggleButtonGroup
+          size="small"
+          exclusive
+          value={scope}
+          onChange={(_event, value) => value && setScope(value)}
+        >
+          <ToggleButton value="plan">This plan</ToggleButton>
+          <ToggleButton value="job">Whole job</ToggleButton>
+        </ToggleButtonGroup>
+        <Box sx={{ flex: 1 }} />
+        <Typography variant="caption" color="text.secondary">{saving ? 'Saving…' : dirty ? 'Unsaved' : 'Saved'}</Typography>
+        <Button size="small" startIcon={<Undo />} onClick={undo}>Undo</Button>
+        <Button size="small" variant="outlined" onClick={printSheet}>Print sheet</Button>
+        {canEditRules && (
+          <Button size="small" onClick={() => { setRuleDraft(rules.map((rule) => ({ ...rule, lines: [...(rule.lines || [])] }))); setRulesOpen(true); }}>
+            Hardware rules
+          </Button>
+        )}
+        <IconButton size="small" title={expanded ? 'Close full screen' : 'Full screen'} onClick={() => setExpanded((value) => !value)}>
+          {expanded ? <CloseFullscreen /> : <OpenInFull />}
+        </IconButton>
+      </Box>
+
+      {!activePlan && !loading && (
+        <Alert severity="info">No floor plans on this job yet. Start a blank sketch or upload a plan.</Alert>
+      )}
+
+      {activePlan && (
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mb: 1, alignItems: 'center' }}>
+          {TOOLS.map((item) => (
+            <Button
+              key={item.id}
+              size="small"
+              variant={tool === item.id ? 'contained' : 'outlined'}
+              onClick={() => chooseTool(item.id)}
+            >
+              {item.label}
+            </Button>
+          ))}
+          <Button size="small" component="label" variant="outlined">
+            Upload plan
+            <input
+              hidden
+              type="file"
+              accept="application/pdf,image/jpeg,image/png,image/webp"
+              onChange={(event) => {
+                onUpload(event.target.files?.[0] || null);
+                event.target.value = '';
+              }}
+            />
+          </Button>
+          {bg && bg.pages > 1 && (
+            <TextField
+              select
+              size="small"
+              label="PDF page"
+              value={background?.page || 0}
+              onChange={(event) => {
+                setBackground((current) => (current ? { ...current, page: Number(event.target.value), locked: true } : current));
+                setDirty(true);
+              }}
+              sx={{ width: 120 }}
+            >
+              {Array.from({ length: bg.pages }, (_, index) => (
+                <MenuItem key={index} value={index}>Page {index + 1}</MenuItem>
+              ))}
+            </TextField>
+          )}
+          <Typography variant="caption" color="text.secondary">
+            {scale ? `Scale ${formatInches(1 / scale)} per pixel` : 'Not scaled'}
+            {background ? ' · Background locked' : ' · Blank sketch'}
+          </Typography>
+        </Box>
+      )}
+
+      {(tool === 'newel' || tool === 'waterfall') && (
+        <Box sx={{ display: 'flex', gap: 1, mb: 1, flexWrap: 'wrap' }}>
+          <TextField size="small" label="Model" value={postDraft.model} onChange={(event) => setPostDraft({ ...postDraft, model: event.target.value })} />
+          <TextField select size="small" label="Material" value={postDraft.material} onChange={(event) => setPostDraft({ ...postDraft, material: event.target.value })} sx={{ width: 120 }}>
+            <MenuItem value="wood">Wood</MenuItem>
+            <MenuItem value="iron">Iron</MenuItem>
+          </TextField>
+          <TextField size="small" label="Footprint in" value={postDraft.w} onChange={(event) => setPostDraft({ ...postDraft, w: event.target.value, d: event.target.value })} sx={{ width: 130 }} />
+        </Box>
+      )}
+      {tool === 'rail' && (
+        <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center' }}>
+          <TextField size="small" label="Rail profile" value={railProfile} onChange={(event) => setRailProfile(event.target.value)} />
+          <Typography variant="caption" color="text.secondary">Drag the first run. Click each bend. Enter or double-click finishes. Escape leaves the tool.</Typography>
+        </Box>
+      )}
+      {tool === 'fitting' && (
+        <TextField size="small" label="Fitting" value={fittingKind} onChange={(event) => setFittingKind(event.target.value)} sx={{ mb: 1, width: 220 }} />
+      )}
+
+      {activePlan && (
+        <Box sx={{ flex: 1, minHeight: 0, display: 'flex', gap: 1 }}>
+          <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+            <Box
+              sx={{
+                flex: 1,
+                minHeight: 280,
+                border: '1px solid',
+                borderColor: 'divider',
+                borderRadius: 1,
+                overflow: 'hidden',
+                bgcolor: background ? '#111' : '#fafafa',
+              }}
+            >
+              <svg
+                ref={svgRef}
+                viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
+                width="100%"
+                height="100%"
+                tabIndex={0}
+                style={{ touchAction: 'none', cursor: tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onClick={onClick}
+                onDoubleClick={() => {
+                  if (tool === 'rail') finishRail(false);
+                  if (tool === 'wall') finishWall(true);
+                }}
+              >
+                {!background && (
+                  <>
+                    <defs>
+                      <pattern id="floor-plan-grid" width={grid} height={grid} patternUnits="userSpaceOnUse">
+                        <path d={`M ${grid} 0 L 0 0 0 ${grid}`} fill="none" stroke="#ddd" strokeWidth={1} />
+                      </pattern>
+                    </defs>
+                    <rect x={view.x} y={view.y} width={view.w} height={view.h} fill="url(#floor-plan-grid)" />
+                  </>
+                )}
+                {bg && (
+                  <image href={bg.url} x={0} y={0} width={bg.width} height={bg.height} style={{ pointerEvents: 'none' }} />
+                )}
+                {edges.map((edge) => (
+                  <line
+                    key={edge.id}
+                    x1={edge.x1}
+                    y1={edge.y1}
+                    x2={edge.x2}
+                    y2={edge.y2}
+                    stroke={previewMount?.edgeIds?.includes(edge.id) ? '#e65100' : '#ef6c00'}
+                    strokeWidth={previewMount?.edgeIds?.includes(edge.id) ? 5 : 3}
+                    strokeLinecap="round"
+                  />
+                ))}
+                {objects.map((obj) => {
+                  const marked = highlight.includes(obj.id) || selectedId === obj.id;
+                  if (obj.type === 'wall' && obj.points) {
+                    return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={marked ? '#1565c0' : '#455a64'} strokeWidth={3} />;
+                  }
+                  if (obj.type === 'landing' && obj.points) {
+                    return <polygon key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="rgba(120,144,156,0.25)" stroke={marked ? '#1565c0' : '#546e7a'} strokeWidth={2} />;
+                  }
+                  if (obj.type === 'flight') {
+                    const corners = flightCorners(obj, drawScale);
+                    const start = { x: (corners[0].x + corners[1].x) / 2, y: (corners[0].y + corners[1].y) / 2 };
+                    const end = { x: (corners[2].x + corners[3].x) / 2, y: (corners[2].y + corners[3].y) / 2 };
+                    return (
+                      <g key={obj.id}>
+                        <polygon points={corners.map((point) => `${point.x},${point.y}`).join(' ')} fill="rgba(25,118,210,0.12)" stroke={marked ? '#1565c0' : '#1976d2'} strokeWidth={2} />
+                        {treadLines(obj, drawScale).map((line, index) => (
+                          <line key={index} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} stroke="#90a4ae" strokeWidth={1} style={{ pointerEvents: 'none' }} />
+                        ))}
+                        <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="#0d47a1" strokeWidth={2} />
+                        <polygon
+                          points={`${end.x},${end.y} ${end.x - 8},${end.y - 4} ${end.x - 8},${end.y + 4}`}
+                          fill="#0d47a1"
+                          transform={`rotate(${obj.rotation || 0} ${end.x} ${end.y})`}
+                        />
+                      </g>
+                    );
+                  }
+                  if (obj.type === 'rail' && obj.points) {
+                    return (
+                      <g key={obj.id}>
+                        <polyline points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={marked ? '#6a1b9a' : '#4a148c'} strokeWidth={4} />
+                        {obj.points.map((point, index) => (
+                          <circle key={index} cx={point.x} cy={point.y} r={selectedId === obj.id ? 5 : 3} fill={point.snap?.kind === 'missing' ? '#c62828' : '#4a148c'} />
+                        ))}
+                      </g>
+                    );
+                  }
+                  if (obj.type === 'post') {
+                    const mount = resolvedMount(obj, livePlan);
+                    const half = displayHalf(obj, scale);
+                    const fill = obj.kind === 'waterfall' ? 'rgba(0,137,123,0.35)' : 'rgba(25,118,210,0.35)';
+                    return (
+                      <g key={obj.id}>
+                        <rect x={(obj.x || 0) - half} y={(obj.y || 0) - half} width={half * 2} height={half * 2} fill={fill} stroke={marked ? '#e65100' : '#0d47a1'} strokeWidth={marked ? 3 : 1.5} />
+                        <text x={(obj.x || 0) + half + 4} y={obj.y || 0} fontSize={12} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
+                          {mount.mount === 'manual' ? 'Choose mount' : mount.mount === 'side' ? 'Side mount' : 'Top mount'}
+                        </text>
+                      </g>
+                    );
+                  }
+                  if (obj.type === 'fitting') {
+                    return <rect key={obj.id} x={(obj.x || 0) - 6} y={(obj.y || 0) - 6} width={12} height={12} transform={`rotate(45 ${obj.x} ${obj.y})`} fill={marked ? '#e65100' : '#6d4c41'} />;
+                  }
+                  if (obj.type === 'mountEdge' && obj.a && obj.b) {
+                    return <line key={obj.id} x1={obj.a.x} y1={obj.a.y} x2={obj.b.x} y2={obj.b.y} stroke="#ef6c00" strokeWidth={3} />;
+                  }
+                  return null;
+                })}
+                {railDraft && railDraft.points.length > 0 && (
+                  <polyline
+                    points={[...railDraft.points, railDraft.preview].filter(Boolean).map((point) => `${point!.x},${point!.y}`).join(' ')}
+                    fill="none"
+                    stroke="#7b1fa2"
+                    strokeWidth={3}
+                    strokeDasharray="6 4"
+                  />
+                )}
+                {railDraft?.preview?.snap && (
+                  <circle cx={railDraft.preview.x} cy={railDraft.preview.y} r={12} fill="none" stroke="#2e7d32" strokeWidth={2} />
+                )}
+                {wallDraft && wallDraft.length > 0 && (
+                  <polyline points={wallDraft.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke="#455a64" strokeDasharray="4 3" strokeWidth={2} />
+                )}
+                {rubber && (
+                  rubber.kind === 'mountEdge'
+                    ? <line x1={rubber.start.x} y1={rubber.start.y} x2={rubber.current.x} y2={rubber.current.y} stroke="#ef6c00" strokeWidth={3} />
+                    : <rect x={Math.min(rubber.start.x, rubber.current.x)} y={Math.min(rubber.start.y, rubber.current.y)} width={Math.abs(rubber.current.x - rubber.start.x)} height={Math.abs(rubber.current.y - rubber.start.y)} fill="rgba(120,144,156,0.2)" stroke="#546e7a" />
+                )}
+                {previewPost && previewMount && (
+                  <g style={{ pointerEvents: 'none' }}>
+                    <rect
+                      x={previewPost.x - displayHalf(previewPost, scale)}
+                      y={previewPost.y - displayHalf(previewPost, scale)}
+                      width={displayHalf(previewPost, scale) * 2}
+                      height={displayHalf(previewPost, scale) * 2}
+                      fill="rgba(25,118,210,0.2)"
+                      stroke="#1976d2"
+                    />
+                    <text x={previewPost.x + displayHalf(previewPost, scale) + 6} y={previewPost.y} fontSize={13} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
+                      {previewMount.mount === 'side' ? 'Side mount' : previewMount.mount === 'top' ? 'Top mount' : 'Choose mount'}
+                    </text>
+                  </g>
+                )}
+                {calPoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={5} fill="#c62828" />)}
+              </svg>
+            </Box>
+            {selected && (
+              <Box sx={{ mt: 1, p: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1, maxHeight: 220, overflow: 'auto' }}>
+                <SelectedFields
+                  object={selected}
+                  plan={livePlan}
+                  onChange={updateSelected}
+                  onPoint={(index, patch) => {
+                    if (!selected.points) return;
+                    const points = selected.points.map((point, pointIndex) => (
+                      pointIndex === index ? { ...point, ...patch } : point
+                    ));
+                    updateSelected({ points });
+                  }}
+                />
+              </Box>
+            )}
+          </Box>
+          <HardwarePanel
+            sheet={sheet}
+            scope={scope}
+            onPick={(objectIds, planId) => {
+              if (planId && planId !== activeId) {
+                const plan = plans.find((item) => item.id === planId);
+                if (plan) openPlan(plan);
+              }
+              setHighlight(objectIds);
+              setSelectedId(objectIds[0] || null);
+            }}
+          />
+        </Box>
+      )}
+
+      <Dialog open={calOpen} onClose={() => { setCalOpen(false); setCalPoints([]); }}>
+        <DialogTitle>Known distance</DialogTitle>
+        <DialogContent>
+          <TextField
+            autoFocus
+            fullWidth
+            margin="dense"
+            label="Distance"
+            placeholder={`6' 3 1/2"`}
+            value={calText}
+            onChange={(event) => setCalText(event.target.value)}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => { setCalOpen(false); setCalPoints([]); }}>Cancel</Button>
+          <Button
+            variant="contained"
+            onClick={() => {
+              const inches = parseDistanceToInches(calText);
+              if (!inches || calPoints.length < 2) {
+                toast.error('Enter a distance such as 12\' 6" or 18 1/2"');
+                return;
+              }
+              setCalibration({ a: calPoints[0], b: calPoints[1], inches });
+              setDirty(true);
+              setCalOpen(false);
+              setCalPoints([]);
+              setCalText('');
+            }}
+          >
+            Set scale
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={rulesOpen} onClose={() => setRulesOpen(false)} maxWidth="md" fullWidth>
+        <DialogTitle>Hardware rules</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            A rule can add several parts. Leave a rule as “no extra hardware” when the assembly is intentionally bare. If two rules match equally, the sheet says needs review and adds neither.
+          </Typography>
+          {ruleDraft.map((rule, index) => (
+            <RuleEditor
+              key={rule.id || index}
+              rule={rule}
+              onChange={(next) => setRuleDraft((prev) => prev.map((item, itemIndex) => (itemIndex === index ? next : item)))}
+              onRemove={() => setRuleDraft((prev) => prev.filter((_, itemIndex) => itemIndex !== index))}
+            />
+          ))}
+          <Button
+            size="small"
+            onClick={() => setRuleDraft((prev) => [...prev, {
+              appliesTo: 'post',
+              postKind: 'any',
+              material: 'any',
+              model: '',
+              mount: 'any',
+              connectionStyle: 'any',
+              fittingKind: '',
+              explicitNone: false,
+              lines: [{ description: '', partNumber: '', quantity: 1, unit: 'ea' }],
+            }])}
+          >
+            Add rule
+          </Button>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRulesOpen(false)}>Cancel</Button>
+          <Button
+            variant="contained"
+            onClick={async () => {
+              try {
+                const response = await api.put('/jobs/floor-plan-rules', { rules: ruleDraft });
+                setRules(response.data.rules || []);
+                setRulesOpen(false);
+              } catch (error) {
+                toast.error(error?.response?.data?.error || 'Could not save hardware rules');
+              }
+            }}
+          >
+            Save rules
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
+  );
+
+  if (expanded) {
+    return (
+      <Dialog fullScreen open onClose={() => setExpanded(false)}>
+        <Box sx={{ height: '100%', p: 1.5, boxSizing: 'border-box' }}>{layout}</Box>
+      </Dialog>
+    );
+  }
+  return layout;
+}
+
+function HardwarePanel({
+  sheet,
+  scope,
+  onPick,
+}: {
+  sheet: HardwareSheet;
+  scope: 'plan' | 'job';
+  onPick: (objectIds: string[], planId?: string) => void;
+}) {
+  return (
+    <Box sx={{ width: { xs: '100%', md: 320 }, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
+      <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Hardware sheet</Typography>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+        {scope === 'job' ? 'Whole job' : 'This plan'}
+      </Typography>
+      {sheet.lines.length === 0 && <Typography variant="body2">No counted lines yet.</Typography>}
+      {sheet.lines.map((line) => (
+        <Box
+          key={`${line.description}-${line.partNumber}-${line.unit}`}
+          onClick={() => onPick(line.sources.flatMap((source) => source.objectIds?.length ? source.objectIds : [source.objectId]), line.sources[0]?.planId)}
+          sx={{ py: 0.75, cursor: 'pointer', borderBottom: '1px solid', borderColor: 'divider' }}
+        >
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>{line.description}</Typography>
+          <Typography variant="caption" color="text.secondary">
+            {line.partNumber ? `${line.partNumber} · ` : ''}
+            {line.unit === 'in' ? formatInches(line.quantity) : `${line.quantity} ${line.unit}`}
+            {scope === 'job' ? ` · ${[...new Set(line.sources.map((source) => source.planName))].join(', ')}` : ''}
+          </Typography>
+        </Box>
+      ))}
+      {sheet.unresolved.length > 0 && (
+        <Box sx={{ mt: 1.5 }}>
+          <Typography variant="subtitle2" color="warning.main">Needs review</Typography>
+          {sheet.unresolved.map((item, index) => (
+            <Box
+              key={`${item.objectId}-${item.assembly}-${index}`}
+              onClick={() => onPick(item.objectIds?.length ? item.objectIds : [item.objectId], item.planId)}
+              sx={{ py: 0.5, cursor: 'pointer' }}
+            >
+              <Typography variant="body2">{item.reason}</Typography>
+              <Typography variant="caption" color="text.secondary">{item.planName}</Typography>
+            </Box>
+          ))}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+function SelectedFields({
+  object,
+  plan,
+  onChange,
+  onPoint,
+}: {
+  object: PlanObject;
+  plan: PlanRecord;
+  onChange: (patch: Partial<PlanObject>) => void;
+  onPoint: (index: number, patch: Record<string, unknown>) => void;
+}) {
+  if (object.type === 'post') {
+    const mount = resolvedMount(object, plan);
+    return (
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+        <TextField select size="small" label="Post" value={object.kind === 'waterfall' ? 'waterfall' : 'newel'} onChange={(event) => onChange({ kind: event.target.value })}>
+          <MenuItem value="newel">Newel</MenuItem>
+          <MenuItem value="waterfall">Waterfall</MenuItem>
+        </TextField>
+        <TextField select size="small" label="Material" value={object.material === 'iron' ? 'iron' : 'wood'} onChange={(event) => onChange({ material: event.target.value })}>
+          <MenuItem value="wood">Wood</MenuItem>
+          <MenuItem value="iron">Iron</MenuItem>
+        </TextField>
+        <TextField size="small" label="Model" value={object.model || ''} onChange={(event) => onChange({ model: event.target.value })} />
+        <TextField size="small" label="Footprint in" type="number" value={object.footprint?.w ?? ''} onChange={(event) => onChange({ footprint: { w: Number(event.target.value), d: Number(event.target.value) } })} sx={{ width: 130 }} />
+        <TextField select size="small" label="Mount" value={object.mountMode || 'auto'} onChange={(event) => onChange({ mountMode: event.target.value })}>
+          <MenuItem value="auto">Auto{mount.mount === 'manual' ? ' · choose' : ` · ${mount.mount}`}</MenuItem>
+          <MenuItem value="top">Top mount</MenuItem>
+          <MenuItem value="side">Side mount</MenuItem>
+        </TextField>
+      </Box>
+    );
+  }
+  if (object.type === 'flight') {
+    return (
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+        <TextField size="small" label="Width in" type="number" value={object.widthIn ?? ''} onChange={(event) => onChange({ widthIn: Number(event.target.value) })} />
+        <TextField size="small" label="Length in" type="number" value={object.lengthIn ?? ''} onChange={(event) => onChange({ lengthIn: Number(event.target.value) })} />
+        <TextField size="small" label="Treads" type="number" value={object.treadCount ?? 0} onChange={(event) => onChange({ treadCount: Number(event.target.value) })} />
+        <TextField size="small" label="Up direction °" type="number" value={object.rotation ?? 0} onChange={(event) => onChange({ rotation: Number(event.target.value) })} />
+        <EdgeChecks count={4} labels={['Start', 'Right', 'End', 'Left']} selected={object.mountingEdges || []} onChange={(mountingEdges) => onChange({ mountingEdges })} />
+      </Box>
+    );
+  }
+  if (object.type === 'wall' || object.type === 'landing') {
+    const count = object.type === 'landing' ? (object.points || []).length : Math.max(0, (object.points || []).length - 1);
+    return <EdgeChecks count={count} labels={Array.from({ length: count }, (_, index) => `Edge ${index + 1}`)} selected={object.mountingEdges || []} onChange={(mountingEdges) => onChange({ mountingEdges })} />;
+  }
+  if (object.type === 'rail') {
+    const described = describeRail(object, plan);
+    return (
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <TextField size="small" label="Profile" value={object.profile || ''} onChange={(event) => onChange({ profile: event.target.value })} />
+        {described.map((segment) => {
+          const stored = object.segments?.[segment.index] || { slope: 'level' };
+          return (
+            <Box key={segment.index} sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
+              <Typography variant="caption">Segment {segment.index + 1}</Typography>
+              <Typography variant="caption" color="text.secondary">
+                Plan {segment.planInches == null ? 'needs scale' : formatInches(segment.planInches)}
+                {segment.pending ? ` · ${segment.pending}` : segment.actualInches != null ? ` · rail ${formatInches(segment.actualInches)}` : ''}
+              </Typography>
+              <TextField
+                select
+                size="small"
+                label="Run"
+                value={stored.slope === 'sloped' ? 'sloped' : 'level'}
+                onChange={(event) => {
+                  const segments = [...(object.segments || [])];
+                  segments[segment.index] = { ...stored, slope: event.target.value };
+                  onChange({ segments });
+                }}
+              >
+                <MenuItem value="level">Level</MenuItem>
+                <MenuItem value="sloped">Sloped</MenuItem>
+              </TextField>
+              {stored.slope === 'sloped' && (
+                <>
+                  <TextField size="small" label="Pitch °" type="number" value={stored.pitch ?? ''} onChange={(event) => {
+                    const segments = [...(object.segments || [])];
+                    segments[segment.index] = { ...stored, pitch: Number(event.target.value) };
+                    onChange({ segments });
+                  }} sx={{ width: 90 }} />
+                  <TextField size="small" label="Rise" type="number" value={stored.rise ?? ''} onChange={(event) => {
+                    const segments = [...(object.segments || [])];
+                    segments[segment.index] = { ...stored, rise: Number(event.target.value) };
+                    onChange({ segments });
+                  }} sx={{ width: 80 }} />
+                  <TextField size="small" label="Run" type="number" value={stored.run ?? ''} onChange={(event) => {
+                    const segments = [...(object.segments || [])];
+                    segments[segment.index] = { ...stored, run: Number(event.target.value) };
+                    onChange({ segments });
+                  }} sx={{ width: 80 }} />
+                  <TextField size="small" label="Field length in" type="number" value={stored.fieldInches ?? ''} onChange={(event) => {
+                    const segments = [...(object.segments || [])];
+                    segments[segment.index] = { ...stored, fieldInches: Number(event.target.value) };
+                    onChange({ segments });
+                  }} sx={{ width: 130 }} />
+                </>
+              )}
+            </Box>
+          );
+        })}
+        {(object.points || []).map((point, index) => (
+          point.snap ? (
+            <Box key={index} sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Typography variant="caption">
+                End {index + 1}{point.snap.kind === 'missing' ? ' · needs reassignment' : ` · ${point.snap.kind}`}
+              </Typography>
+              <TextField select size="small" label="Connection" value={point.snap.style || 'terminates'} onChange={(event) => onPoint(index, { snap: { ...point.snap, style: event.target.value } })}>
+                <MenuItem value="terminates">Terminates</MenuItem>
+                <MenuItem value="continues">Continues</MenuItem>
+                <MenuItem value="wall">Wall</MenuItem>
+              </TextField>
+              <TextField size="small" label="Fitting" value={point.snap.fittingKind || ''} onChange={(event) => onPoint(index, { snap: { ...point.snap, fittingKind: event.target.value } })} />
+              <TextField size="small" label="Shared fitting" value={point.snap.fittingKey || ''} onChange={(event) => onPoint(index, { snap: { ...point.snap, fittingKey: event.target.value } })} />
+            </Box>
+          ) : null
+        ))}
+        <Button
+          size="small"
+          onClick={() => {
+            if (!object.points || object.points.length < 2) return;
+            const index = object.points.length - 2;
+            const a = object.points[index];
+            const b = object.points[index + 1];
+            const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+            const points = [...object.points.slice(0, index + 1), mid, ...object.points.slice(index + 1)];
+            const seg = object.segments?.[index] || { slope: 'level' };
+            const segments = [...(object.segments || []).slice(0, index), { ...seg }, { ...seg }, ...(object.segments || []).slice(index + 1)];
+            onChange({ points, segments });
+          }}
+        >
+          Insert bend
+        </Button>
+      </Box>
+    );
+  }
+  if (object.type === 'fitting') {
+    return (
+      <Box sx={{ display: 'flex', gap: 1 }}>
+        <TextField size="small" label="Fitting" value={object.fittingKind || ''} onChange={(event) => onChange({ fittingKind: event.target.value })} />
+        <TextField size="small" label="Shared key" value={object.sharedKey || ''} onChange={(event) => onChange({ sharedKey: event.target.value })} />
+      </Box>
+    );
+  }
+  return <Typography variant="body2">Mounting edge. Delete removes it.</Typography>;
+}
+
+function EdgeChecks({
+  count,
+  labels,
+  selected,
+  onChange,
+}: {
+  count: number;
+  labels: string[];
+  selected: number[];
+  onChange: (next: number[]) => void;
+}) {
+  return (
+    <Box sx={{ display: 'flex', flexWrap: 'wrap' }}>
+      {Array.from({ length: count }, (_, index) => (
+        <FormControlLabel
+          key={index}
+          control={(
+            <Switch
+              size="small"
+              checked={selected.includes(index)}
+              onChange={() => {
+                const set = new Set(selected);
+                if (set.has(index)) set.delete(index);
+                else set.add(index);
+                onChange([...set]);
+              }}
+            />
+          )}
+          label={labels[index] || `Edge ${index + 1}`}
+        />
+      ))}
+    </Box>
+  );
+}
+
+function RuleEditor({
+  rule,
+  onChange,
+  onRemove,
+}: {
+  rule: HardwareRule;
+  onChange: (next: HardwareRule) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1, mb: 1 }}>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+        <TextField select size="small" label="Applies to" value={rule.appliesTo} onChange={(event) => onChange({ ...rule, appliesTo: event.target.value })}>
+          <MenuItem value="post">Post</MenuItem>
+          <MenuItem value="connection">Connection</MenuItem>
+          <MenuItem value="fitting">Fitting</MenuItem>
+        </TextField>
+        <TextField select size="small" label="Post" value={rule.postKind || 'any'} onChange={(event) => onChange({ ...rule, postKind: event.target.value })}>
+          <MenuItem value="any">Any</MenuItem>
+          <MenuItem value="newel">Newel</MenuItem>
+          <MenuItem value="waterfall">Waterfall</MenuItem>
+        </TextField>
+        <TextField select size="small" label="Material" value={rule.material || 'any'} onChange={(event) => onChange({ ...rule, material: event.target.value })}>
+          <MenuItem value="any">Any</MenuItem>
+          <MenuItem value="wood">Wood</MenuItem>
+          <MenuItem value="iron">Iron</MenuItem>
+        </TextField>
+        <TextField size="small" label="Model" value={rule.model || ''} onChange={(event) => onChange({ ...rule, model: event.target.value })} />
+        <TextField select size="small" label="Mount" value={rule.mount || 'any'} onChange={(event) => onChange({ ...rule, mount: event.target.value })}>
+          <MenuItem value="any">Any</MenuItem>
+          <MenuItem value="top">Top</MenuItem>
+          <MenuItem value="side">Side</MenuItem>
+        </TextField>
+        <TextField select size="small" label="Connection" value={rule.connectionStyle || 'any'} onChange={(event) => onChange({ ...rule, connectionStyle: event.target.value })}>
+          <MenuItem value="any">Any</MenuItem>
+          <MenuItem value="terminates">Terminates</MenuItem>
+          <MenuItem value="continues">Continues</MenuItem>
+          <MenuItem value="wall">Wall</MenuItem>
+        </TextField>
+        <TextField size="small" label="Fitting" value={rule.fittingKind || ''} onChange={(event) => onChange({ ...rule, fittingKind: event.target.value })} />
+        <FormControlLabel
+          control={<Switch size="small" checked={Boolean(rule.explicitNone)} onChange={(event) => onChange({ ...rule, explicitNone: event.target.checked, lines: event.target.checked ? [] : rule.lines })} />}
+          label="No extra hardware"
+        />
+        <Button size="small" color="error" onClick={onRemove}>Remove</Button>
+      </Box>
+      {!rule.explicitNone && (rule.lines || []).map((line, index) => (
+        <Box key={index} sx={{ display: 'flex', gap: 1, mt: 1 }}>
+          <TextField size="small" label="Description" value={line.description || ''} onChange={(event) => {
+            const lines = [...(rule.lines || [])];
+            lines[index] = { ...line, description: event.target.value };
+            onChange({ ...rule, lines });
+          }} />
+          <TextField size="small" label="Part" value={line.partNumber || ''} onChange={(event) => {
+            const lines = [...(rule.lines || [])];
+            lines[index] = { ...line, partNumber: event.target.value };
+            onChange({ ...rule, lines });
+          }} />
+          <TextField size="small" label="Qty" type="number" value={line.quantity ?? 1} onChange={(event) => {
+            const lines = [...(rule.lines || [])];
+            lines[index] = { ...line, quantity: Number(event.target.value) };
+            onChange({ ...rule, lines });
+          }} sx={{ width: 80 }} />
+          <TextField size="small" label="Unit" value={line.unit || 'ea'} onChange={(event) => {
+            const lines = [...(rule.lines || [])];
+            lines[index] = { ...line, unit: event.target.value };
+            onChange({ ...rule, lines });
+          }} sx={{ width: 80 }} />
+        </Box>
+      ))}
+      {!rule.explicitNone && (
+        <Button size="small" onClick={() => onChange({ ...rule, lines: [...(rule.lines || []), { description: '', partNumber: '', quantity: 1, unit: 'ea' }] })}>
+          Add part
+        </Button>
+      )}
+    </Box>
+  );
+}
