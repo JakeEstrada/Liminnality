@@ -3,7 +3,7 @@
  * Geometry is saved on the job. Hardware quantities come from the shared engine.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { HardwareRule, HardwareSheet, PlanObject } from '@paarth/floor-plan-engine';
 import {
   buildHardwareSheet,
@@ -13,6 +13,7 @@ import {
   flightCorners,
   formatInches,
   mountingEdgeSegments,
+  matchHardwareKey,
   omitObject,
   parseDistanceToInches,
   pxPerInch,
@@ -265,9 +266,11 @@ function esc(value: unknown) {
 
 const FLOOR_PLAN_RETURN_PATHS = ['/pipeline', '/pipeline-view', '/completed-jobs'];
 
-export function floorPlanPagePath(jobId: string, fromPathname: string) {
+export function floorPlanPagePath(jobId: string, fromPathname: string, planId?: string) {
   const from = FLOOR_PLAN_RETURN_PATHS.includes(fromPathname) ? fromPathname : '/pipeline';
-  return `/floor-plans?${new URLSearchParams({ jobId, from }).toString()}`;
+  const params = new URLSearchParams({ jobId, from });
+  if (planId) params.set('planId', planId);
+  return `/floor-plans?${params.toString()}`;
 }
 
 export function floorPlanReturnHref(jobId: string, from: string | null) {
@@ -284,6 +287,8 @@ export default function FloorPlanWorkspace({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const requestedPlanId = searchParams.get('planId');
   const { user, isAdmin } = useAuth();
   const canEditRules = Boolean(isAdmin() || user?.role === 'manager');
   const jobId = job?._id;
@@ -329,7 +334,6 @@ export default function FloorPlanWorkspace({
   const [jobFiles, setJobFiles] = useState<Array<{ _id: string; originalName?: string; mimetype?: string }>>([]);
   const [filePick, setFilePick] = useState('');
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const postEditorRef = useRef<HTMLDivElement | null>(null);
   const objectsRef = useRef(objects);
   const pastRef = useRef<PlanObject[][]>([]);
   const dragRef = useRef<{
@@ -373,7 +377,7 @@ export default function FloorPlanWorkspace({
         const nextPlans = planRes.data.plans || [];
         setPlans(nextPlans);
         setRules(ruleRes.data.rules || []);
-        const first = nextPlans[0];
+        const first = nextPlans.find((plan) => plan.id === requestedPlanId) || nextPlans[0];
         if (first) {
           setActiveId(first.id);
           setObjects(first.objects || []);
@@ -391,7 +395,7 @@ export default function FloorPlanWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [jobId]);
+  }, [jobId, requestedPlanId]);
 
   useEffect(() => {
     if (!jobId) return undefined;
@@ -824,6 +828,7 @@ export default function FloorPlanWorkspace({
 
   function onPointerDown(event: React.PointerEvent<SVGSVGElement>) {
     if (!svgRef.current || event.button === 2) return;
+    event.currentTarget.focus();
     const pt = planPoint(event, svgRef.current);
     if (event.button === 1 || tool === 'pan') {
       dragRef.current = {
@@ -1208,6 +1213,7 @@ export default function FloorPlanWorkspace({
       setBackground(plan.background);
       setDirty(false);
       toast.success('Plan background uploaded');
+      if (!fullPage) navigate(floorPlanPagePath(jobId, location.pathname, planId));
     } catch (error) {
       toast.error(error?.response?.data?.error || 'Could not upload that plan');
     }
@@ -1279,9 +1285,6 @@ export default function FloorPlanWorkspace({
   }
 
   const selected = objects.find((obj) => obj.id === selectedId) || null;
-  useEffect(() => {
-    if (selected?.type === 'post') postEditorRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [selected?.id, selected?.type]);
   const previewPost = cursor && tool === 'newel' && selected?.type !== 'post'
     ? {
       id: 'preview',
@@ -1322,7 +1325,7 @@ export default function FloorPlanWorkspace({
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, button, [role="button"], [role="listbox"], [role="option"], [contenteditable="true"]')) return;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (event.key === 'Escape') {
         actionsRef.current.chooseTool('select');
       } else if (event.key === 'Enter') {
@@ -1355,6 +1358,12 @@ export default function FloorPlanWorkspace({
     return () => svg.removeEventListener('wheel', onWheel);
   }, [activeId, fullPage]);
 
+  useEffect(() => {
+    if (!fullPage || !activeId) return undefined;
+    const handle = window.setTimeout(() => svgRef.current?.focus(), 0);
+    return () => window.clearTimeout(handle);
+  }, [fullPage, activeId]);
+
   async function openFullPage() {
     if (!jobId) return;
     if (dirty && activeId) {
@@ -1368,7 +1377,22 @@ export default function FloorPlanWorkspace({
     navigate(floorPlanPagePath(jobId, location.pathname));
   }
 
+  if (!fullPage) {
+    return (
+      <PlanStart
+        loading={loading}
+        plans={plans}
+        onUpload={onUpload}
+        onOpen={(planId) => {
+          if (jobId) navigate(floorPlanPagePath(jobId, location.pathname, planId));
+        }}
+      />
+    );
+  }
+
   const eraseHoverId = tool === 'erase' && cursor ? hitTest(cursor)?.id || null : null;
+  const activeTool = DRAW_TOOLS.find((item) => item.id === tool);
+  const toolLabel = activeTool?.key ? `${activeTool.key}  ${activeTool.label}` : (activeTool?.label || 'Select');
 
   const layout = (
     <Box
@@ -1381,174 +1405,10 @@ export default function FloorPlanWorkspace({
       }}
       tabIndex={-1}
     >
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center', mb: 1 }}>
-        <TextField
-          select
-          size="small"
-          label="Plan"
-          value={activeId || ''}
-          onChange={(event) => {
-            const plan = plans.find((item) => item.id === event.target.value);
-            if (plan) openPlan(plan);
-          }}
-          sx={{ minWidth: 180 }}
-        >
-          {plans.map((plan) => <MenuItem key={plan.id} value={plan.id}>{plan.name}</MenuItem>)}
-        </TextField>
-        <Button size="small" variant="outlined" onClick={createPlan}>New plan</Button>
-        <Button size="small" component="label" variant="contained">
-          Upload plan
-          <input
-            hidden
-            type="file"
-            accept="application/pdf,image/jpeg,image/png,image/webp"
-            onChange={(event) => {
-              onUpload(event.target.files?.[0] || null);
-              event.target.value = '';
-            }}
-          />
-        </Button>
-        {jobFiles.length > 0 && (
-          <TextField
-            select
-            size="small"
-            label="File on this job"
-            value={filePick}
-            onChange={(event) => {
-              const fileId = event.target.value;
-              setFilePick('');
-              if (fileId) useExistingFile(fileId);
-            }}
-            sx={{ minWidth: 240 }}
-          >
-            <MenuItem value="">Choose a PDF or photo</MenuItem>
-            {jobFiles.map((file) => (
-              <MenuItem key={file._id} value={file._id}>{file.originalName || 'File'}</MenuItem>
-            ))}
-          </TextField>
-        )}
-        {activePlan && (
-          <TextField
-            size="small"
-            label="Name"
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-              markEdit();
-            }}
-            sx={{ width: 180 }}
-          />
-        )}
-        {activePlan && <Button size="small" color="error" onClick={removePlan}>Delete plan</Button>}
-        <ToggleButtonGroup
-          size="small"
-          exclusive
-          value={scope}
-          onChange={(_event, value) => value && setScope(value)}
-        >
-          <ToggleButton value="plan">This plan</ToggleButton>
-          <ToggleButton value="job">Whole job</ToggleButton>
-        </ToggleButtonGroup>
-        <Box sx={{ flex: 1 }} />
-        <Typography variant="caption" color="text.secondary">{saving ? 'Saving…' : dirty ? 'Unsaved' : 'Saved'}</Typography>
-        <Button size="small" startIcon={<Undo />} onClick={undo}>Undo</Button>
-        <Button size="small" variant="outlined" onClick={printSheet}>Print sheet</Button>
-        {canEditRules && (
-          <Button size="small" onClick={() => { setRuleDraft(rules.map((rule) => ({ ...rule, lines: [...(rule.lines || [])] }))); setRulesOpen(true); }}>
-            Hardware rules
-          </Button>
-        )}
-        {!fullPage && (
-          <Button size="small" startIcon={<OpenInFull />} onClick={openFullPage}>
-            Full page
-          </Button>
-        )}
-      </Box>
-
       {!activePlan && !loading && (
-        <Alert severity="info">
-          No floor plan yet. Use Upload plan, or pick the PDF already on this job from File on this job.
-        </Alert>
-      )}
-
-      {activePlan && (
-        <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-          <TextField
-            select
-            size="small"
-            label="Tool"
-            value={DRAW_TOOLS.some((item) => item.id === tool) ? tool : 'select'}
-            onChange={(event) => chooseTool(event.target.value as Tool)}
-            sx={{ width: 190 }}
-          >
-            {DRAW_TOOLS.map((item) => (
-              <MenuItem key={item.id} value={item.id}>{item.key ? `${item.label}  ${item.key}` : item.label}</MenuItem>
-            ))}
-          </TextField>
-          {bg && bg.pages > 1 && (
-            <TextField
-              select
-              size="small"
-              label="PDF page"
-              value={background?.page || 0}
-              onChange={(event) => {
-                setBackground((current) => (current ? { ...current, page: Number(event.target.value), locked: true } : current));
-                markEdit();
-              }}
-              sx={{ width: 120 }}
-            >
-              {Array.from({ length: bg.pages }, (_, index) => (
-                <MenuItem key={index} value={index}>Page {index + 1}</MenuItem>
-              ))}
-            </TextField>
-          )}
-          <Typography variant="caption" color="text.secondary">
-            {scale ? 'Scaled' : 'Not scaled'}
-            {tool === 'erase' ? ' · Click or drag across a railing, post, or landing you are not using' : ''}
-            {tool === 'rail' ? ' · Click each point. Enter finishes. C curves the next part' : ''}
-            {tool === 'curve' ? ' · Click the side you are going around, then where the rail comes out' : ''}
-            {tool === 'newel' ? ' · Click empty plan to place a post. Click a post to edit it' : ''}
-            {tool === 'select' ? ' · Click a post to edit it' : ''}
-            {tool === 'move' ? ' · Drag a post, rail, or landing' : ''}
-            {tool === 'pan' ? ' · Drag to look around' : ''}
-          </Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ flexBasis: '100%' }}>
-            Space select · L railing · R post · C curve · E erase · M move · H pan · scroll to zoom
-          </Typography>
+        <Box sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <UploadPlanButton onUpload={onUpload} />
         </Box>
-      )}
-
-      {activePlan && (tool === 'newel' || selected?.type === 'post') && (
-        <Box ref={postEditorRef}>
-        <PostObjectCard
-          posts={objects.filter((obj) => obj.type === 'post')}
-          selectedId={selected?.type === 'post' ? selected.id : null}
-          draft={postDraft}
-          placed={selected?.type === 'post' ? selected : null}
-          plan={livePlan}
-          onPick={(id) => {
-            setTool('select');
-            setSelectedId(id);
-            setHighlight([id]);
-          }}
-          onPlaceAnother={() => chooseTool('newel')}
-          onDraft={(patch) => setPostDraft((current) => ({ ...current, ...patch }))}
-          onPlaced={(patch) => updateSelected(patch)}
-        />
-        </Box>
-      )}
-      {(tool === 'rail' || tool === 'curve') && (
-        <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center' }}>
-          <TextField size="small" label="Rail profile" value={railProfile} onChange={(event) => setRailProfile(event.target.value)} />
-          <Typography variant="caption" color="text.secondary">
-            {tool === 'curve'
-              ? 'Click beside the thing you are going around, then where the rail straightens out. Enter finishes.'
-              : 'Drag the first run. Click each bend. Enter or double-click finishes.'}
-          </Typography>
-        </Box>
-      )}
-      {tool === 'fitting' && (
-        <TextField size="small" label="Fitting" value={fittingKind} onChange={(event) => setFittingKind(event.target.value)} sx={{ mb: 1, width: 220 }} />
       )}
 
       {activePlan && (
@@ -1558,6 +1418,7 @@ export default function FloorPlanWorkspace({
               sx={{
                 flex: 1,
                 minHeight: 280,
+                position: 'relative',
                 border: '1px solid',
                 borderColor: 'divider',
                 borderRadius: 1,
@@ -1565,13 +1426,22 @@ export default function FloorPlanWorkspace({
                 bgcolor: background ? '#111' : '#fafafa',
               }}
             >
+              {selected?.type === 'post' && (
+                <PostComposition post={selected} onChange={updateSelected} />
+              )}
+              <Typography
+                variant="caption"
+                sx={{ position: 'absolute', left: 8, bottom: 8, zIndex: 2, px: 0.75, py: 0.25, borderRadius: 0.5, bgcolor: 'rgba(0,0,0,0.55)', color: '#fff', pointerEvents: 'none' }}
+              >
+                {toolLabel}
+              </Typography>
               <svg
                 ref={svgRef}
                 viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
                 width="100%"
                 height="100%"
                 tabIndex={0}
-                style={{ touchAction: 'none', cursor: tool === 'erase' ? ERASE_CURSOR : tool === 'pan' ? 'grab' : tool === 'move' ? 'move' : tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
+                style={{ touchAction: 'none', outline: 'none', cursor: tool === 'erase' ? ERASE_CURSOR : tool === 'pan' ? 'grab' : tool === 'move' ? 'move' : tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
@@ -1652,7 +1522,7 @@ export default function FloorPlanWorkspace({
                       <g key={obj.id}>
                         <rect x={(obj.x || 0) - half} y={(obj.y || 0) - half} width={half * 2} height={half * 2} fill={picked ? 'rgba(255,224,130,0.55)' : fill} stroke={picked ? '#ffe082' : '#0d47a1'} strokeWidth={picked ? 4 : 1.5} />
                         <text x={(obj.x || 0) + half + 4} y={(obj.y || 0) - 2} fontSize={13} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
-                          {obj.name || 'Post'}
+                          {obj.model ? `${obj.name || 'Post'} · ${obj.model}` : (obj.name || 'Post')}
                         </text>
                         <text x={(obj.x || 0) + half + 4} y={(obj.y || 0) + 12} fontSize={11} fill="#333" stroke="#fff" strokeWidth={3} paintOrder="stroke">
                           {mount.mount === 'manual' ? 'Choose mount' : mount.mount === 'side' ? 'Side mount' : 'Top mount'}
@@ -1856,6 +1726,115 @@ export default function FloorPlanWorkspace({
   );
 
   return layout;
+}
+
+function formatHardware(lines?: Array<{ code: string; qty: number }>) {
+  return (lines || []).filter((line) => line.qty > 0 && line.code).map((line) => `${line.qty} ${line.code}`).join(', ');
+}
+
+function readHardware(text: string) {
+  return text.split(',').map((part) => {
+    const match = part.trim().match(/^(\d+(?:\.\d+)?)\s+(\S(?:.*\S)?)$/);
+    if (!match) return null;
+    const qty = Number(match[1]);
+    const raw = match[2].trim();
+    if (!(qty > 0) || !raw) return null;
+    const key = matchHardwareKey(raw);
+    return {
+      qty,
+      code: key ? key.code : raw.slice(0, 40),
+      description: key?.description || '',
+      unknown: !key,
+    };
+  }).filter((line): line is { qty: number; code: string; description: string; unknown: boolean } => Boolean(line));
+}
+
+function UploadPlanButton({ onUpload }: { onUpload: (file: File | null) => void }) {
+  return (
+    <Button component="label" variant="contained">
+      Upload plan
+      <input
+        hidden
+        type="file"
+        accept="application/pdf,image/jpeg,image/png,image/webp"
+        onChange={(event) => {
+          onUpload(event.target.files?.[0] || null);
+          event.target.value = '';
+        }}
+      />
+    </Button>
+  );
+}
+
+function PlanStart({
+  loading,
+  plans,
+  onUpload,
+  onOpen,
+}: {
+  loading: boolean;
+  plans: Array<{ id: string; name: string }>;
+  onUpload: (file: File | null) => void;
+  onOpen: (planId: string) => void;
+}) {
+  if (loading) return <Box sx={{ minHeight: 360 }} />;
+  return (
+    <Box sx={{ minHeight: 360, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2 }}>
+      {plans.length === 0 ? <UploadPlanButton onUpload={onUpload} /> : (
+        <>
+          {plans.map((plan) => (
+            <Box key={plan.id} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <Typography>{plan.name || 'Plan'}</Typography>
+              <Button variant="contained" onClick={() => onOpen(plan.id)}>Open</Button>
+            </Box>
+          ))}
+          <UploadPlanButton onUpload={onUpload} />
+        </>
+      )}
+    </Box>
+  );
+}
+
+function PostComposition({
+  post,
+  onChange,
+}: {
+  post: PlanObject;
+  onChange: (patch: Partial<PlanObject>) => void;
+}) {
+  const [postId, setPostId] = useState(post.id);
+  const [text, setText] = useState(() => formatHardware(post.hardware));
+  if (post.id !== postId) {
+    setPostId(post.id);
+    setText(formatHardware(post.hardware));
+  }
+  const lines = readHardware(text);
+  return (
+    <Box
+      sx={{ position: 'absolute', top: 8, left: 8, zIndex: 2, width: 320, p: 1.25, bgcolor: 'background.paper', borderRadius: 1, boxShadow: 3 }}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <TextField size="small" label="Post" value={post.name || ''} onChange={(event) => onChange({ name: event.target.value.slice(0, 40) })} fullWidth sx={{ mb: 1 }} />
+      <TextField size="small" label="Type" placeholder="SC-9" value={post.model || ''} onChange={(event) => onChange({ model: event.target.value.slice(0, 80) })} fullWidth sx={{ mb: 1 }} />
+      <TextField
+        size="small"
+        label="Hardware"
+        placeholder="2 LB, 2 PW, 2 .5N"
+        value={text}
+        onChange={(event) => {
+          const next = event.target.value;
+          setText(next);
+          onChange({ hardware: readHardware(next).map((line) => ({ code: line.code, qty: line.qty })) });
+        }}
+        fullWidth
+      />
+      {lines.map((line) => (
+        <Typography key={`${line.code}-${line.qty}`} variant="caption" color={line.unknown ? 'warning.main' : 'text.secondary'} sx={{ display: 'block', mt: 0.5 }}>
+          {line.unknown ? `${line.qty} ${line.code}` : `${line.qty} ${line.code} · ${line.description}`}
+        </Typography>
+      ))}
+    </Box>
+  );
 }
 
 function PostObjectCard({

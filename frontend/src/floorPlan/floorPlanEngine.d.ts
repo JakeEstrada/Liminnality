@@ -38,6 +38,7 @@ export type PlanObject = {
   treadCount?: number;
   rotation?: number;
   mountingEdges?: number[];
+  hardware?: Array<{ code: string; qty: number }>;
   fittingKind?: string;
   sharedKey?: string;
   railId?: string;
@@ -135,6 +136,8 @@ export function describeRail(
 }>;
 export function translatePost(objects: PlanObject[], postId: string, dx: number, dy: number): PlanObject[];
 export function omitObject(objects: PlanObject[], objectId: string): PlanObject[];
+export const HARDWARE_KEYS: Array<{ code: string; description: string }>;
+export function matchHardwareKey(input: string): { code: string; description: string } | null;
 export function buildHardwareSheet(
   plans: FloorPlanDoc[],
   rules: HardwareRule[],

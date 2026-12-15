@@ -91,6 +91,12 @@ function sanitizeObject(raw) {
         w: finite(raw.footprint?.w),
         d: finite(raw.footprint?.d),
       },
+      hardware: (Array.isArray(raw.hardware) ? raw.hardware : []).slice(0, 40).map((line) => {
+        const code = String(line?.code || '').trim().slice(0, 40);
+        const qty = finite(line?.qty);
+        if (!code || !(qty > 0)) return null;
+        return { code, qty };
+      }).filter(Boolean),
     };
   }
   if (raw.type === 'rail') {

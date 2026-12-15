@@ -337,6 +337,22 @@ test('a curved rail is the arc around the point you swing past, and it still nee
   assert.equal(describeRail(rail, unscaled)[0].pending, 'Needs scale');
 });
 
+test('hardware typed on a post uses the shop key and adds nothing else', () => {
+  const sheet = buildHardwareSheet([calibrated([post({
+    hardware: [
+      { code: 'LB', qty: 2 },
+      { code: 'PW', qty: 2 },
+      { code: '.5N', qty: 2 },
+    ],
+  })])], []);
+  const byCode = Object.fromEntries(sheet.lines.map((line) => [line.partNumber, line.quantity]));
+  assert.equal(byCode['L.B.'], 2);
+  assert.equal(byCode['P.W.'], 2);
+  assert.equal(byCode['.5N'], 2);
+  assert.equal(sheet.lines.find((line) => line.partNumber === 'L.B.').description, 'L.B. · 3/8" x 4 1/2" 9/16 Hex lags');
+  assert.equal(sheet.unresolved.filter((item) => item.objectId === 'post-1').length, 0);
+});
+
 test('distance entry accepts feet, inches, and fractions', () => {
   assert.equal(parseDistanceToInches(`6' 3 1/2"`), 75.5);
   assert.equal(parseDistanceToInches('5 ft 2 in'), 62);

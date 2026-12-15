@@ -576,6 +576,47 @@ function contribute(rules, assembly, source, contributions, unresolved) {
   });
 }
 
+const HARDWARE_KEYS = [
+  { code: 'L.A.', description: '3/8" x 5" Hanger bolts' },
+  { code: 'S.A.', description: '5/16" x 5" Hanger' },
+  { code: 'L.B.', description: '3/8" x 4 1/2" 9/16 Hex lags' },
+  { code: 'R.C.', description: '5/16" x 3 1/2" Hanger bolts' },
+  { code: 'R.D.', description: '1/4" x 3 1/2" 3/8" Hex lags' },
+  { code: 'R.W.', description: '3/4" Washer' },
+  { code: 'P.W.', description: '7/8" Washer' },
+  { code: '1.65 BFS', description: '1/8" x 1 5/8" Black Finish Screw' },
+  { code: '2.5 BFS', description: '1/8" x 2 1/2" Black Finish Screw' },
+  { code: '.5N', description: '1/2" Nut' },
+  { code: '.57N', description: '9/16" Nut' },
+  { code: '1.5" CC Pins', description: '1/2" Concrete Pins' },
+  { code: '2" CC Pins', description: '2" Concrete Pins' },
+  { code: '2.5" CC Pin', description: '2 1/2" Concrete Pins' },
+  { code: '.35 CA', description: '3/8" x 5" Concrete Anchors' },
+  { code: '1" W-O', description: '1" White Oak' },
+  { code: '.65" W-O', description: '5/8" White Oak' },
+  { code: '1" P', description: '1" Poplar' },
+  { code: '.65 P', description: '5/8" Poplar' },
+  { code: '1" R-O', description: '1" Red Oak' },
+  { code: '.65" R-O', description: '5/8" Red Oak' },
+  { code: '1" M', description: '1" Maple' },
+  { code: '.65 M', description: '5/8" Maple' },
+  { code: '1" C', description: '1" Cherry' },
+  { code: '.65" C', description: '5/8" Cherry' },
+  { code: '.35 DW', description: '3/8" Dowel' },
+  { code: '.5 DW', description: '1/2" Dowel' },
+  { code: 'DP', description: 'Dowel Pins' },
+];
+
+function hardwareKeyToken(value) {
+  return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function matchHardwareKey(input) {
+  const token = hardwareKeyToken(input);
+  if (!token) return null;
+  return HARDWARE_KEYS.find((item) => hardwareKeyToken(item.code) === token) || null;
+}
+
 function buildHardwareSheet(plans, rules, options = {}) {
   const list = Array.isArray(plans) ? plans : [];
   const scoped = options.planId ? list.filter((plan) => String(plan.id) === String(options.planId)) : list;
@@ -591,6 +632,22 @@ function buildHardwareSheet(plans, rules, options = {}) {
       if (!obj || obj.type !== 'post') return;
       const mount = resolvedMount(obj, plan);
       const source = { planId, planName, objectId: String(obj.id), assembly: 'post' };
+      const hardware = (Array.isArray(obj.hardware) ? obj.hardware : [])
+        .filter((line) => num(line?.qty) > 0 && String(line?.code || '').trim());
+      if (hardware.length) {
+        hardware.forEach((line) => {
+          const code = String(line.code).trim();
+          const known = matchHardwareKey(code);
+          contributions.push({
+            description: known ? `${known.code} · ${known.description}` : code,
+            partNumber: known ? known.code : code,
+            unit: 'ea',
+            quantity: num(line.qty),
+            source,
+          });
+        });
+        return;
+      }
       if (mount.mount !== 'top' && mount.mount !== 'side') {
         pushUnresolved(unresolved, source, mount.reason || 'Choose a mount');
         return;
@@ -756,4 +813,6 @@ exports.describeRail = describeRail;
 exports.translatePost = translatePost;
 exports.omitObject = omitObject;
 exports.pickRule = pickRule;
+exports.HARDWARE_KEYS = HARDWARE_KEYS;
+exports.matchHardwareKey = matchHardwareKey;
 exports.buildHardwareSheet = buildHardwareSheet;
