@@ -105,6 +105,7 @@ type RailDraft = {
   segments: RailSegment[];
   preview: DraftPoint | null;
   dragging: boolean;
+  rawStart?: Point;
 };
 type CurveStep =
   | { phase: 'around'; start: DraftPoint }
@@ -304,6 +305,18 @@ function alignPosts(list: PlanObject[], x: number, y: number, threshold: number,
     guides.push({ axis: 'y', at: nextY, from: Math.min(...xs) - pad, to: Math.max(...xs) + pad });
   }
   return { x: nextX, y: nextY, guides };
+}
+
+function postEdgePoint(post: PlanObject, half: number, toward: Point) {
+  const cx = post.x || 0;
+  const cy = post.y || 0;
+  const dx = toward.x - cx;
+  const dy = toward.y - cy;
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  if (ax < 1e-6 && ay < 1e-6) return { x: cx + half, y: cy };
+  const t = half / Math.max(ax, ay);
+  return { x: cx + dx * t, y: cy + dy * t };
 }
 
 function displayHalf(post: PlanObject, scale: number | null) {
@@ -793,6 +806,48 @@ export default function FloorPlanWorkspace({
     return svg ? (pixels * view.w) / (svg.clientWidth || 1) : pixels;
   }
 
+  function nearestPost(pt: Point) {
+    let best: { post: PlanObject; half: number; distance: number } | null = null;
+    const limit = planUnits(28);
+    objectsRef.current.forEach((obj) => {
+      if (obj.type !== 'post') return;
+      const half = displayHalf(obj, scale);
+      const dx = Math.max(Math.abs(pt.x - (obj.x || 0)) - half, 0);
+      const dy = Math.max(Math.abs(pt.y - (obj.y || 0)) - half, 0);
+      const distance = Math.hypot(dx, dy);
+      if (distance <= limit && (!best || distance < best.distance)) best = { post: obj, half, distance };
+    });
+    return best;
+  }
+
+  function snapRailEnd(pt: Point, toward: Point): DraftPoint {
+    const near = nearestPost(pt);
+    if (!near) return { x: pt.x, y: pt.y, snap: null };
+    const edge = postEdgePoint(near.post, near.half, toward);
+    return {
+      x: edge.x,
+      y: edge.y,
+      snap: { kind: 'post', targetId: near.post.id, style: 'terminates', fittingKey: '', fittingKind: '' },
+    };
+  }
+
+  function railBetween(rawStart: Point, rawEnd: Point) {
+    let end = snapRailEnd(rawEnd, rawStart);
+    const start = snapRailEnd(rawStart, end);
+    end = snapRailEnd(rawEnd, start);
+    return { start, end };
+  }
+
+  function railThickness(snaps: Array<{ targetId?: string } | null | undefined>) {
+    const halves = snaps.map((snap) => {
+      if (!snap?.targetId) return 0;
+      const post = objectsRef.current.find((obj) => obj.id === snap.targetId && obj.type === 'post');
+      return post ? displayHalf(post, scale) : 0;
+    }).filter((value) => value > 0);
+    if (!halves.length) return 11;
+    return halves.reduce((sum, value) => sum + value, 0) / halves.length;
+  }
+
   function snapped(pt: Point) {
     return snapPoint(livePlan, pt.x, pt.y, planUnits(18)) || { x: pt.x, y: pt.y, snap: null };
   }
@@ -944,13 +999,14 @@ export default function FloorPlanWorkspace({
       if (obj.type === 'flight' && pointInPoly(pt, flightCorners(obj, drawScale))) return { id: obj.id, type: 'flight' as const };
       if (obj.type === 'landing' && obj.points && pointInPoly(pt, obj.points)) return { id: obj.id, type: 'landing' as const };
       if (obj.type === 'rail' && obj.points) {
+        const reach = pad + railThickness(obj.points.map((point) => point.snap)) / 2;
         for (let index = 0; index < obj.points.length - 1; index += 1) {
           const segment = obj.segments?.[index];
           const samples = segment?.curve === 'arc' && segment.through
             ? arcPoints(obj.points[index], segment.through, obj.points[index + 1], 12)
             : [obj.points[index], obj.points[index + 1]];
           for (let sample = 0; sample < samples.length - 1; sample += 1) {
-            if (distToSegment(pt, samples[sample], samples[sample + 1]) <= pad) {
+            if (distToSegment(pt, samples[sample], samples[sample + 1]) <= reach) {
               return { id: obj.id, type: 'rail' as const };
             }
           }
@@ -1022,13 +1078,15 @@ export default function FloorPlanWorkspace({
       return;
     }
     if (tool === 'rail' && !railRef.current) {
-      const at = snapped(pt);
-      setRailDraft({
-        points: [{ x: at.x, y: at.y, snap: at.snap }],
+      const draft: RailDraft = {
+        rawStart: { x: pt.x, y: pt.y },
+        points: [{ x: pt.x, y: pt.y }],
         segments: [],
-        preview: { x: at.x, y: at.y },
+        preview: { x: pt.x, y: pt.y },
         dragging: true,
-      });
+      };
+      railRef.current = draft;
+      setRailDraft(draft);
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
@@ -1117,7 +1175,10 @@ export default function FloorPlanWorkspace({
       return;
     }
     if (railRef.current && (tool === 'rail' || tool === 'curve') && drag?.kind !== 'pending-move' && drag?.kind !== 'object' && drag?.kind !== 'point') {
-      if (tool === 'rail') {
+      if (tool === 'rail' && railRef.current.rawStart) {
+        const ends = railBetween(railRef.current.rawStart, pt);
+        setRailDraft((draft) => (draft ? { ...draft, points: [ends.start], preview: ends.end } : draft));
+      } else if (tool === 'rail') {
         const at = snapped(pt);
         setRailDraft((draft) => (draft ? { ...draft, preview: { x: at.x, y: at.y, snap: at.snap } } : draft));
       }
@@ -1240,18 +1301,23 @@ export default function FloorPlanWorkspace({
     }
     if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'erase')) ignoreClick.current = true;
     const pt = svgRef.current ? planPoint(event, svgRef.current) : null;
-    if (railRef.current?.dragging && pt) {
-      const at = snapped(pt);
-      const start = railRef.current.points[0];
-      if (Math.hypot(at.x - start.x, at.y - start.y) < 4) setRailDraft(null);
-      else {
+    if (railRef.current?.dragging && pt && railRef.current.rawStart) {
+      const ends = railBetween(railRef.current.rawStart, pt);
+      const samePost = Boolean(ends.start.snap?.targetId && ends.start.snap.targetId === ends.end.snap?.targetId);
+      railRef.current = null;
+      setRailDraft(null);
+      if (!samePost && Math.hypot(ends.end.x - ends.start.x, ends.end.y - ends.start.y) >= 4) {
         ignoreClick.current = true;
-        setRailDraft({
-          points: [start, { x: at.x, y: at.y, snap: at.snap }],
-          segments: [{ slope: 'level' }],
-          preview: { x: at.x, y: at.y },
-          dragging: false,
-        });
+        mutate([
+          ...objectsRef.current,
+          {
+            id: uid(),
+            type: 'rail',
+            profile: profileRef.current,
+            points: [ends.start, ends.end],
+            segments: [{ slope: 'level' }],
+          } as PlanObject,
+        ]);
       }
     }
     if (rubber && pt) {
@@ -1765,13 +1831,17 @@ export default function FloorPlanWorkspace({
                     );
                   }
                   if (obj.type === 'rail' && obj.points) {
+                    const thickness = railThickness(obj.points.map((point) => point.snap));
                     return (
-                      <g key={obj.id}>
-                        <polyline points={railStroke(obj.points, obj.segments).map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : '#4a148c'} strokeWidth={picked || eraseHover ? 7 : 4} />
-                        {obj.points.map((point, index) => (
-                          <circle key={index} cx={point.x} cy={point.y} r={selectedId === obj.id && selectedPoint === index ? 7 : picked ? 5 : 3} fill={point.snap?.kind === 'missing' ? '#c62828' : picked ? '#ffe082' : '#4a148c'} />
-                        ))}
-                      </g>
+                      <polyline
+                        key={obj.id}
+                        points={railStroke(obj.points, obj.segments).map((point) => `${point.x},${point.y}`).join(' ')}
+                        fill="none"
+                        stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : '#4a148c'}
+                        strokeWidth={picked || eraseHover ? thickness + 2 : thickness}
+                        strokeLinecap="butt"
+                        strokeLinejoin="miter"
+                      />
                     );
                   }
                   if (obj.type === 'post') {
@@ -1815,7 +1885,18 @@ export default function FloorPlanWorkspace({
                   }
                   return null;
                 })}
-                {railDraft && railDraft.points.length > 0 && (
+                {railDraft?.rawStart && railDraft.points[0] && railDraft.preview && (
+                  <line
+                    x1={railDraft.points[0].x}
+                    y1={railDraft.points[0].y}
+                    x2={railDraft.preview.x}
+                    y2={railDraft.preview.y}
+                    stroke="#4a148c"
+                    strokeWidth={railThickness([railDraft.points[0].snap, railDraft.preview.snap])}
+                    strokeLinecap="butt"
+                  />
+                )}
+                {railDraft && !railDraft.rawStart && railDraft.points.length > 0 && (
                   <polyline
                     points={railStroke(
                       curveStep?.phase === 'end' ? railDraft.points : [...railDraft.points, railDraft.preview],
@@ -1839,7 +1920,7 @@ export default function FloorPlanWorkspace({
                     strokeDasharray="6 4"
                   />
                 )}
-                {railDraft?.preview?.snap && (
+                {railDraft?.preview?.snap && !railDraft.rawStart && (
                   <circle cx={railDraft.preview.x} cy={railDraft.preview.y} r={12} fill="none" stroke="#2e7d32" strokeWidth={2} />
                 )}
                 {wallDraft && wallDraft.length > 0 && (
