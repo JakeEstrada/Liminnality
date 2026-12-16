@@ -150,7 +150,7 @@ export function nearestPoint(pt: Point, candidates: Point[], threshold: number) 
   return best;
 }
 
-/** Prefer vertices (corners/centers), then grid dots. */
+/** Shape corners/centers and grid dots compete equally as snap vertices. */
 export function snapDraftPoint(
   pt: Point,
   objects: PlanObject[],
@@ -163,15 +163,21 @@ export function snapDraftPoint(
   },
 ) {
   const vertices = collectVertices(objects, scale, options?.ignoreIds);
-  const vertex = nearestPoint(pt, vertices, threshold);
-  if (vertex) return { ...vertex.point, kind: 'vertex' as const };
   const pitch = options?.gridPitch || 0;
-  if (pitch > 0) {
-    const grid = snapToGrid(pt, pitch, options?.gridOrigin);
-    if (Math.hypot(grid.x - pt.x, grid.y - pt.y) <= threshold) {
-      return { ...grid, kind: 'grid' as const };
+  const grid = pitch > 0 ? snapToGrid(pt, pitch, options?.gridOrigin) : null;
+  let best: { point: Point; distance: number; kind: 'vertex' | 'grid' } | null = null;
+  vertices.forEach((candidate) => {
+    const distance = Math.hypot(candidate.x - pt.x, candidate.y - pt.y);
+    if (distance > threshold) return;
+    if (!best || distance < best.distance) best = { point: candidate, distance, kind: 'vertex' };
+  });
+  if (grid) {
+    const distance = Math.hypot(grid.x - pt.x, grid.y - pt.y);
+    if (distance <= threshold && (!best || distance < best.distance)) {
+      best = { point: grid, distance, kind: 'grid' };
     }
   }
+  if (best) return { ...best.point, kind: best.kind };
   return { ...pt, kind: 'free' as const };
 }
 

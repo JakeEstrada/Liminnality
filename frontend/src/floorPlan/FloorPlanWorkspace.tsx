@@ -1406,8 +1406,14 @@ export default function FloorPlanWorkspace({
     return snapPoint(livePlan, pt.x, pt.y, planUnits(18)) || { x: pt.x, y: pt.y, snap: null };
   }
 
+  function snapThreshold() {
+    const fromScreen = planUnits(18);
+    if (gridPitch > 0) return Math.max(fromScreen, gridPitch * 0.48);
+    return fromScreen;
+  }
+
   function draftSnap(pt: Point, ignoreIds?: string[]) {
-    const threshold = planUnits(14);
+    const threshold = snapThreshold();
     const rail = snapped(pt);
     if (rail.snap) return { x: rail.x, y: rail.y, kind: 'post' as const };
     return snapDraftPoint(pt, objectsRef.current, drawScale, threshold, {
@@ -1748,6 +1754,18 @@ export default function FloorPlanWorkspace({
       placeRectangle(rectStart, pair.w, pair.d);
       return;
     }
+    const pair = parseInchPair(text);
+    if (pair) {
+      const target = objectsRef.current.find((obj) => obj.id === selectedId);
+      if (target?.type === 'rect') {
+        updateSelected({ wIn: pair.w, dIn: pair.d });
+        setVcb('');
+        return;
+      }
+      if (tool === 'rect') {
+        toast.error('Click a corner first, then type width,depth');
+      }
+    }
   }
   vcbRef.current = vcb;
   commitVcbRef.current = commitVcb;
@@ -2057,7 +2075,7 @@ export default function FloorPlanWorkspace({
         hideGuides();
       }
     } else if (tool === 'move' || tool === 'scale' || tool === 'rotate') {
-      setCursor(pt);
+      setCursor(blankMode ? draftSnap(pt) : pt);
     }
     if (tool === 'rect' && rectStart) setRectPreview(draftSnap(pt));
     if (tool === 'measure' && measurePoints.length === 1) {
@@ -2069,10 +2087,20 @@ export default function FloorPlanWorkspace({
     const placingPost = tool === 'newel' && drag?.kind !== 'object' && drag?.kind !== 'point' && drag?.kind !== 'pending-move';
     if (placingPost) {
       const lined = linedUp(pt.x, pt.y);
-      setCursor({ x: lined.x, y: lined.y });
+      const at = blankMode ? draftSnap({ x: lined.x, y: lined.y }) : { x: lined.x, y: lined.y };
+      setCursor(at);
       setGuides(lined.guides);
-    } else if (tool === 'wall' || tool === 'curve' || tool === 'erase' || tool === 'rect' || tool === 'measure') {
-      setCursor(draftSnap(pt));
+    } else if (tool === 'wall' || tool === 'curve' || tool === 'erase' || tool === 'rect' || tool === 'measure' || tool === 'select' || blankMode) {
+      const at = draftSnap(pt);
+      setCursor(at);
+      if (blankMode && (at.kind === 'grid' || at.kind === 'vertex') && !drag) {
+        setGuides([
+          { axis: 'x', at: at.x, from: at.y - planUnits(12), to: at.y + planUnits(12) },
+          { axis: 'y', at: at.y, from: at.x - planUnits(12), to: at.x + planUnits(12) },
+        ]);
+      } else if (!drag && tool !== 'move') {
+        hideGuides();
+      }
     }
     if (drag?.kind === 'erase') {
       eraseAt(pt);
@@ -2087,7 +2115,8 @@ export default function FloorPlanWorkspace({
         updateRailDraft(pt);
       } else if (tool === 'rail') {
         const at = snapped(pt);
-        setRailDraft((draft) => (draft ? { ...draft, preview: { x: at.x, y: at.y, snap: at.snap } } : draft));
+        const free = at.snap ? at : draftSnap(pt);
+        setRailDraft((draft) => (draft ? { ...draft, preview: { x: free.x, y: free.y, snap: at.snap || null } } : draft));
       }
       return;
     }
@@ -2770,6 +2799,34 @@ export default function FloorPlanWorkspace({
     ) / drawScale
     : null;
 
+  let measureReadout = toolLabel;
+  if (rectStart && rectPreview) {
+    const wIn = Math.abs(rectPreview.x - rectStart.x) / drawScale;
+    const dIn = Math.abs(rectPreview.y - rectStart.y) / drawScale;
+    measureReadout = `W ${formatMeasure(wIn)}   D ${formatMeasure(dIn)}`;
+  } else if (measureInches != null) {
+    measureReadout = `L ${formatMeasure(measureInches)}`;
+  } else if (placeCopy) {
+    const dx = (placeCopy.cursor.x - placeCopy.grab.x) / drawScale;
+    const dy = (placeCopy.cursor.y - placeCopy.grab.y) / drawScale;
+    measureReadout = `X ${formatMeasure(dx)}   Y ${formatMeasure(dy)}`;
+  } else if (selected?.type === 'rect') {
+    measureReadout = `W ${formatMeasure(Number(selected.wIn) || 0)}   D ${formatMeasure(Number(selected.dIn) || 0)}`;
+  } else if (selected?.type === 'rail' && selected.points && selected.points.length >= 2) {
+    let len = 0;
+    for (let i = 1; i < selected.points.length; i += 1) {
+      len += Math.hypot(
+        selected.points[i].x - selected.points[i - 1].x,
+        selected.points[i].y - selected.points[i - 1].y,
+      );
+    }
+    measureReadout = `L ${formatMeasure(len / drawScale)}`;
+  } else if (selected?.type === 'mountEdge' && selected.a && selected.b) {
+    measureReadout = `L ${formatMeasure(Math.hypot(selected.b.x - selected.a.x, selected.b.y - selected.a.y) / drawScale)}`;
+  } else if (cursor && blankMode) {
+    measureReadout = `X ${formatMeasure(cursor.x / drawScale)}   Y ${formatMeasure(cursor.y / drawScale)}`;
+  }
+
   const layout = (
     <Box
       sx={{
@@ -2814,55 +2871,6 @@ export default function FloorPlanWorkspace({
                   Loading plan…
                 </Typography>
               )}
-              <Typography
-                variant="caption"
-                sx={{ position: 'absolute', left: 8, bottom: 8, zIndex: 2, px: 0.75, py: 0.25, borderRadius: 0.5, bgcolor: 'rgba(0,0,0,0.55)', color: '#fff', pointerEvents: 'none' }}
-              >
-                {toolLabel}
-              </Typography>
-              <Box
-                sx={{
-                  position: 'absolute',
-                  left: '50%',
-                  bottom: 10,
-                  transform: 'translateX(-50%)',
-                  zIndex: 3,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 1,
-                  px: 1.25,
-                  py: 0.5,
-                  borderRadius: 1,
-                  bgcolor: 'rgba(255,255,255,0.92)',
-                  border: '1px solid',
-                  borderColor: 'divider',
-                  boxShadow: 1,
-                  minWidth: 220,
-                }}
-              >
-                <Typography variant="caption" color="text.secondary">Measurements</Typography>
-                <Box
-                  component="input"
-                  value={vcb}
-                  onChange={(event) => setVcb(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      commitVcb();
-                    }
-                  }}
-                  placeholder={tool === 'rect' ? '42,10' : tool === 'rotate' ? '90' : '*12'}
-                  sx={{
-                    border: 0,
-                    outline: 0,
-                    bgcolor: 'transparent',
-                    font: 'inherit',
-                    fontSize: 14,
-                    width: 120,
-                    color: 'inherit',
-                  }}
-                />
-              </Box>
               <Menu
                 open={Boolean(contextMenu)}
                 onClose={() => setContextMenu(null)}
@@ -3401,22 +3409,57 @@ export default function FloorPlanWorkspace({
                 )}
               </svg>
             </Box>
-            {selected && selected.type !== 'post' && selected.type !== 'rail' && (
-              <Box sx={{ mt: 1, p: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1, maxHeight: 220, overflow: 'auto' }}>
-                <SelectedFields
-                  object={selected}
-                  plan={livePlan}
-                  onChange={updateSelected}
-                  onPoint={(index, patch) => {
-                    if (!selected.points) return;
-                    const points = selected.points.map((point, pointIndex) => (
-                      pointIndex === index ? { ...point, ...patch } : point
-                    ));
-                    updateSelected({ points });
-                  }}
-                />
-              </Box>
-            )}
+            <Box
+              sx={{
+                mt: 1,
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 1.5,
+                px: 1.5,
+                py: 0.75,
+                border: '1px solid',
+                borderColor: 'divider',
+                borderRadius: 1,
+                bgcolor: 'background.paper',
+                minHeight: 44,
+              }}
+            >
+              <Typography
+                variant="body2"
+                sx={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums', minWidth: 160, textAlign: 'right' }}
+              >
+                {measureReadout}
+              </Typography>
+              <Box
+                component="input"
+                value={vcb}
+                onChange={(event) => setVcb(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitVcb();
+                  }
+                }}
+                placeholder={tool === 'rect' ? '42,10' : tool === 'rotate' ? '90' : tool === 'measure' ? 'length' : '*12'}
+                aria-label="Measurements"
+                sx={{
+                  border: '1px solid',
+                  borderColor: 'divider',
+                  borderRadius: 1,
+                  outline: 0,
+                  bgcolor: 'background.default',
+                  font: 'inherit',
+                  fontSize: 14,
+                  width: 140,
+                  px: 1,
+                  py: 0.5,
+                  textAlign: 'center',
+                  color: 'inherit',
+                }}
+              />
+            </Box>
           </Box>
           <HardwarePanel
             posts={objects.filter((obj) => obj.type === 'post' || obj.type === 'rail')}
