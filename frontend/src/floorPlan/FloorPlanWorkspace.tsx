@@ -156,6 +156,17 @@ function nextPostLabel(objects: PlanObject[]) {
   return `Post ${used.size + 1}`;
 }
 
+function nextRailLabel(objects: PlanObject[]) {
+  const used = new Set(
+    objects.filter((obj) => obj.type === 'rail').map((obj) => (obj.name || '').trim()),
+  );
+  for (let index = 1; index < 500; index += 1) {
+    const label = `Rail ${index}`;
+    if (!used.has(label)) return label;
+  }
+  return `Rail ${used.size + 1}`;
+}
+
 function planPoint(event: { clientX: number; clientY: number }, svg: SVGSVGElement) {
   const ctm = svg.getScreenCTM();
   if (ctm) {
@@ -197,6 +208,39 @@ function withPostNames(objects: PlanObject[]) {
     return { ...obj, name: label };
   });
   return changed ? next : objects;
+}
+
+function withRailNames(objects: PlanObject[]) {
+  const used = new Set<string>();
+  let changed = false;
+  const next = objects.map((obj) => {
+    if (obj.type !== 'rail') return obj;
+    const current = (obj.name || '').trim();
+    if (current && !used.has(current)) {
+      used.add(current);
+      return obj;
+    }
+    changed = true;
+    let index = 1;
+    let label = `Rail ${index}`;
+    while (used.has(label)) {
+      index += 1;
+      label = `Rail ${index}`;
+    }
+    used.add(label);
+    return { ...obj, name: label };
+  });
+  return changed ? next : objects;
+}
+
+function withPieceNames(objects: PlanObject[]) {
+  return withRailNames(withPostNames(objects));
+}
+
+function pieceSort(obj: PlanObject) {
+  if (obj.type === 'post') return 0;
+  const number = Number(String(obj.name || '').replace(/\D/g, ''));
+  return 1000 + (Number.isFinite(number) ? number : 0);
 }
 
 function pointInPoly(pt: Point, corners: Point[]) {
@@ -480,6 +524,9 @@ function duplicateIds(objects: PlanObject[], ids: string[]) {
     if (obj.type === 'post') {
       clone.name = nextPostLabel(pool);
       pool = [...pool, clone];
+    } else if (obj.type === 'rail') {
+      clone.name = nextRailLabel(pool);
+      pool = [...pool, clone];
     }
     return clone;
   });
@@ -720,7 +767,7 @@ export default function FloorPlanWorkspace({
         setRules(ruleRes.data.rules || []);
         const first = nextPlans.find((plan) => plan.id === requestedPlanId) || nextPlans[0];
         if (first) {
-          const named = withPostNames(first.objects || []);
+          const named = withPieceNames(first.objects || []);
           setActiveId(first.id);
           setObjects(named);
           setSheetObjects(named);
@@ -984,7 +1031,7 @@ export default function FloorPlanWorkspace({
         toast.error(error?.response?.data?.error || 'Could not save the floor plan');
       }
     }
-    const named = withPostNames(plan.objects || []);
+    const named = withPieceNames(plan.objects || []);
     setActiveId(plan.id);
     setObjects(named);
     setSheetObjects(named);
@@ -1298,10 +1345,10 @@ export default function FloorPlanWorkspace({
     event.preventDefault();
     if (!svgRef.current) return;
     const hit = hitTest(planPoint(event, svgRef.current));
-    if (!hit || hit.type !== 'post') return;
+    if (!hit || (hit.type !== 'post' && hit.type !== 'rail')) return;
     const chosen = highlight.length ? highlight : (selectedId ? [selectedId] : []);
     const posts = chosen.includes(hit.id)
-      ? objectsRef.current.filter((obj) => obj.type === 'post' && chosen.includes(obj.id))
+      ? objectsRef.current.filter((obj) => (obj.type === 'post' || obj.type === 'rail') && chosen.includes(obj.id))
       : objectsRef.current.filter((obj) => obj.id === hit.id);
     if (!chosen.includes(hit.id)) {
       setSelectedId(hit.id);
@@ -1491,7 +1538,7 @@ export default function FloorPlanWorkspace({
     const drag = dragRef.current;
     const under = hitTest(pt);
     const railNear = tool === 'rail' ? nearestPost(pt) : null;
-    const nextHover = railNear?.post.id || (under?.type === 'post' ? under.id : null);
+    const nextHover = railNear?.post.id || ((under?.type === 'post' || under?.type === 'rail') ? under.id : null);
     setHoverId((current) => (current === nextHover ? current : nextHover));
     if (tool === 'move' || tool === 'scale') setCursor(pt);
     const placingPost = tool === 'newel' && drag?.kind !== 'object' && drag?.kind !== 'point' && drag?.kind !== 'pending-move';
@@ -1683,6 +1730,7 @@ export default function FloorPlanWorkspace({
           {
             id: uid(),
             type: 'rail',
+            name: nextRailLabel(objectsRef.current),
             profile: profileRef.current,
             points: [ends.start, ends.end],
             segments: [{ slope: 'level' }],
@@ -1960,8 +2008,8 @@ export default function FloorPlanWorkspace({
 
   const selected = objects.find((obj) => obj.id === selectedId) || null;
   const editingPosts = objects
-    .filter((obj) => obj.type === 'post' && editingIds.includes(obj.id))
-    .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    .filter((obj) => (obj.type === 'post' || obj.type === 'rail') && editingIds.includes(obj.id))
+    .sort((a, b) => pieceSort(a) - pieceSort(b) || (a.name || '').localeCompare(b.name || ''));
   const previewPost = cursor && tool === 'newel' && selected?.type !== 'post'
     ? {
       id: 'preview',
@@ -2236,16 +2284,36 @@ export default function FloorPlanWorkspace({
                   if (obj.type === 'rail' && obj.points) {
                     const thickness = railThickness(obj.points.map((point) => point.snap));
                     const drawn = paintEnds(railStroke(obj.points, obj.segments) as DraftPoint[], thickness, objects, obj.id);
+                    const start = obj.points[0];
+                    const end = obj.points[obj.points.length - 1];
+                    const labelX = ((start?.x || 0) + (end?.x || 0)) / 2;
+                    const labelY = Math.min(start?.y || 0, end?.y || 0) - 8;
                     return (
-                      <polyline
-                        key={obj.id}
-                        points={drawn.map((point) => `${point.x},${point.y}`).join(' ')}
-                        fill="none"
-                        stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : PLAN_INK}
-                        strokeWidth={picked || eraseHover ? thickness + 2 : thickness}
-                        strokeLinecap="butt"
-                        strokeLinejoin="miter"
-                      />
+                      <g key={obj.id}>
+                        <polyline
+                          points={drawn.map((point) => `${point.x},${point.y}`).join(' ')}
+                          fill="none"
+                          stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : PLAN_INK}
+                          strokeWidth={picked || eraseHover ? thickness + 2 : thickness}
+                          strokeLinecap="butt"
+                          strokeLinejoin="miter"
+                        />
+                        {hoverId === obj.id && (
+                          <text
+                            x={labelX}
+                            y={labelY}
+                            textAnchor="middle"
+                            fontSize={13}
+                            fill="#111"
+                            stroke="#fff"
+                            strokeWidth={3}
+                            paintOrder="stroke"
+                            style={{ pointerEvents: 'none' }}
+                          >
+                            {obj.name || 'Rail'}
+                          </text>
+                        )}
+                      </g>
                     );
                   }
                   if (obj.type === 'post') {
@@ -2426,7 +2494,7 @@ export default function FloorPlanWorkspace({
                 )}
               </svg>
             </Box>
-            {selected && selected.type !== 'post' && (
+            {selected && selected.type !== 'post' && selected.type !== 'rail' && (
               <Box sx={{ mt: 1, p: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1, maxHeight: 220, overflow: 'auto' }}>
                 <SelectedFields
                   object={selected}
@@ -2444,7 +2512,7 @@ export default function FloorPlanWorkspace({
             )}
           </Box>
           <HardwarePanel
-            posts={objects.filter((obj) => obj.type === 'post')}
+            posts={objects.filter((obj) => obj.type === 'post' || obj.type === 'rail')}
             selectedId={selectedId}
             onPick={(id) => {
               setHighlight([id]);
@@ -2676,7 +2744,7 @@ async function findPageCells(url: string): Promise<PageCell[]> {
 function hardwareTotals(objects: PlanObject[]) {
   const qty = new Map<string, number>();
   objects.forEach((obj) => {
-    if (obj.type !== 'post') return;
+    if (obj.type !== 'post' && obj.type !== 'rail') return;
     (obj.hardware || []).forEach((line) => {
       if (!line.code || !(line.qty > 0)) return;
       qty.set(line.code, (qty.get(line.code) || 0) + line.qty);
@@ -2714,17 +2782,19 @@ function PostFields({
   }
   return (
     <Box sx={{ mb: 2.5 }}>
-      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>{post.name || 'Post'}</Typography>
-      <TextField
-        autoFocus={autoFocus}
-        size="small"
-        label="Post type"
-        placeholder="SC-9"
-        value={post.model || ''}
-        onChange={(event) => onChange({ model: event.target.value.slice(0, 80) })}
-        fullWidth
-        sx={{ mt: 1 }}
-      />
+      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>{post.name || (post.type === 'rail' ? 'Rail' : 'Post')}</Typography>
+      {post.type !== 'rail' && (
+        <TextField
+          autoFocus={autoFocus}
+          size="small"
+          label="Post type"
+          placeholder="SC-9"
+          value={post.model || ''}
+          onChange={(event) => onChange({ model: event.target.value.slice(0, 80) })}
+          fullWidth
+          sx={{ mt: 1 }}
+        />
+      )}
       <Typography variant="subtitle2" sx={{ mt: 1.5, mb: 1 }}>Hardware</Typography>
       <Box sx={{ border: '1px solid #111' }}>
         {rows.map((row, index) => (
@@ -2777,7 +2847,11 @@ function PostComposition({
 }) {
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{posts.length > 1 ? 'Posts' : (posts[0]?.name || 'Post')}</DialogTitle>
+      <DialogTitle>{
+        posts.length > 1
+          ? (posts.every((item) => item.type === 'rail') ? 'Rails' : posts.every((item) => item.type === 'post') ? 'Posts' : 'Hardware')
+          : (posts[0]?.name || 'Hardware')
+      }</DialogTitle>
       <DialogContent>
         {posts.map((post, index) => (
           <PostFields key={post.id} post={post} autoFocus={index === 0} onChange={(patch) => onChange(post.id, patch)} />
@@ -2886,8 +2960,8 @@ function HardwarePanel({
   return (
     <Box sx={{ width: { xs: '100%', md: 280 }, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
       <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Hardware sheet</Typography>
-      {posts.length === 0 && <Typography variant="body2" sx={{ mt: 1 }}>No posts yet.</Typography>}
-      {posts.map((post) => {
+      {posts.length === 0 && <Typography variant="body2" sx={{ mt: 1 }}>No posts or rails yet.</Typography>}
+      {[...posts].sort((a, b) => pieceSort(a) - pieceSort(b) || (a.name || '').localeCompare(b.name || '')).map((post) => {
         const lines = (post.hardware || []).filter((line) => line.qty > 0 && line.code);
         const picked = post.id === selectedId;
         return (

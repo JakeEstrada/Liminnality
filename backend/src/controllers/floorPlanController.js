@@ -70,6 +70,15 @@ function sanitizeSnap(snap) {
   };
 }
 
+function hardwareLines(raw) {
+  return (Array.isArray(raw.hardware) ? raw.hardware : []).slice(0, 40).map((line) => {
+    const code = String(line?.code || '').trim().slice(0, 40);
+    const qty = finite(line?.qty);
+    if (!code || !(qty > 0)) return null;
+    return { code, qty };
+  }).filter(Boolean);
+}
+
 function sanitizeObject(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (!OBJECT_TYPES.has(raw.type)) return null;
@@ -96,12 +105,7 @@ function sanitizeObject(raw) {
         w: finite(raw.footprint?.w),
         d: finite(raw.footprint?.d),
       },
-      hardware: (Array.isArray(raw.hardware) ? raw.hardware : []).slice(0, 40).map((line) => {
-        const code = String(line?.code || '').trim().slice(0, 40);
-        const qty = finite(line?.qty);
-        if (!code || !(qty > 0)) return null;
-        return { code, qty };
-      }).filter(Boolean),
+      hardware: hardwareLines(raw),
     };
   }
   if (raw.type === 'rail') {
@@ -125,9 +129,11 @@ function sanitizeObject(raw) {
     });
     return {
       ...base,
+      name: String(raw.name || '').slice(0, 40),
       profile: String(raw.profile || '').slice(0, 80),
       points,
       segments,
+      hardware: hardwareLines(raw),
     };
   }
   if (raw.type === 'wall' || raw.type === 'landing') {
