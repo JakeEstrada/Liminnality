@@ -34,6 +34,7 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
+  Menu,
   MenuItem,
   Switch,
   TextField,
@@ -45,6 +46,23 @@ import { OpenInFull, Undo } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import api from '../utils/axios';
 import { useAuth } from '../context/AuthContext';
+import {
+  arrayCopies,
+  blankGridDots,
+  blankUnitsPerInch,
+  BLANK_SHEET,
+  createGroup,
+  formatMeasure,
+  isDraftingShape,
+  parseArrayCount,
+  parseDegrees,
+  parseInchPair,
+  rectCorners,
+  rectHit,
+  rotateObjects,
+  selectionBounds,
+  snapOffsetToCorners,
+} from './cadDrafting';
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -69,6 +87,9 @@ type Tool =
   | 'newel'
   | 'waterfall'
   | 'rail'
+  | 'rect'
+  | 'rotate'
+  | 'measure'
   | 'mountEdge'
   | 'calibrate'
   | 'curve'
@@ -132,9 +153,12 @@ const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
   { id: 'select', label: 'Select', key: 'Space' },
   { id: 'move', label: 'Move', key: 'M' },
   { id: 'scale', label: 'Scale', key: 'S' },
+  { id: 'rotate', label: 'Rotate', key: 'Q' },
+  { id: 'measure', label: 'Measure', key: 'T' },
   { id: 'erase', label: 'Eraser', key: 'E' },
   { id: 'rail', label: 'Line', key: 'L' },
-  { id: 'newel', label: 'Newel', key: 'R' },
+  { id: 'rect', label: 'Rectangle', key: 'R' },
+  { id: 'newel', label: 'Newel', key: 'N' },
   { id: 'curve', label: 'Curve', key: 'C' },
   { id: 'wall', label: 'Wall' },
   { id: 'landing', label: 'Landing' },
@@ -148,10 +172,13 @@ const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
 const TOOL_KEYS: Record<string, Tool> = {
   e: 'erase',
   l: 'rail',
-  r: 'newel',
+  r: 'rect',
+  n: 'newel',
   c: 'curve',
   m: 'move',
   s: 'scale',
+  q: 'rotate',
+  t: 'measure',
   h: 'pan',
 };
 
@@ -352,12 +379,24 @@ function railSelectPad(obj: PlanObject, list: PlanObject[], scale: number | null
 function idsInRect(list: PlanObject[], a: Point, b: Point, scale: number | null) {
   const box = selectionRect(a, b);
   const ids: string[] = [];
+  const px = scale && scale > 0 ? scale : blankUnitsPerInch();
   list.forEach((obj) => {
     if (obj.type === 'post') {
       const half = displayHalf(obj, scale);
       const x = (obj.x || 0) - half;
       const y = (obj.y || 0) - half;
       const hit = x < box.x + box.w && x + half * 2 > box.x && y < box.y + box.h && y + half * 2 > box.y;
+      if (hit) ids.push(obj.id);
+      return;
+    }
+    if (obj.type === 'rect' || obj.type === 'group') {
+      const corners = obj.type === 'rect'
+        ? rectCorners(obj, px)
+        : [{ x: obj.x || 0, y: obj.y || 0 }, ...((obj.children || []).flatMap((child) => (
+          child.type === 'rect' ? rectCorners(child, px) : [{ x: child.x || 0, y: child.y || 0 }]
+        )))];
+      const hit = corners.some((point) => pointInBox(point, box))
+        || (corners.length > 1 && corners.some((point, index) => index > 0 && segmentHitsRect(corners[index - 1], point, box)));
       if (hit) ids.push(obj.id);
       return;
     }
@@ -554,6 +593,19 @@ function shiftSelection(objects: PlanObject[], ids: string[], dx: number, dy: nu
         b: { x: obj.b.x + dx, y: obj.b.y + dy },
       };
     }
+    if (obj.type === 'group' && obj.children) {
+      return {
+        ...obj,
+        x: (obj.x || 0) + dx,
+        y: (obj.y || 0) + dy,
+        children: obj.children.map((child) => ({
+          ...child,
+          x: (child.x || 0) + dx,
+          y: (child.y || 0) + dy,
+          points: child.points?.map((point) => ({ ...point, x: point.x + dx, y: point.y + dy })),
+        })),
+      };
+    }
     return { ...obj, x: (obj.x || 0) + dx, y: (obj.y || 0) + dy };
   });
   return next.map((obj) => {
@@ -597,6 +649,14 @@ function duplicateIds(objects: PlanObject[], ids: string[]) {
     } else if (obj.type === 'rail') {
       clone.name = nextRailLabel(pool);
       pool = [...pool, clone];
+    } else if (obj.type === 'group' && obj.children) {
+      clone.children = obj.children.map((child) => ({
+        ...child,
+        id: uid(),
+        hardware: child.hardware?.map((line) => ({ ...line })),
+        footprint: child.footprint ? { ...child.footprint } : child.footprint,
+        points: child.points?.map((point) => ({ ...point, snap: point.snap ? { ...point.snap } : point.snap })),
+      }));
     }
     return clone;
   });
@@ -619,6 +679,15 @@ function applyScale(base: PlanObject[], ids: string[], center: Point, factor: nu
         x: center.x + ((obj.x || 0) - center.x) * clamped,
         y: center.y + ((obj.y || 0) - center.y) * clamped,
         visualScale: Math.min(8, Math.max(0.2, visual)),
+      };
+    }
+    if (obj.type === 'rect') {
+      return {
+        ...obj,
+        x: center.x + ((obj.x || 0) - center.x) * clamped,
+        y: center.y + ((obj.y || 0) - center.y) * clamped,
+        wIn: Math.max(0.25, (Number(obj.wIn) || 0) * clamped),
+        dIn: Math.max(0.25, (Number(obj.dIn) || 0) * clamped),
       };
     }
     if (obj.points) {
@@ -783,6 +852,17 @@ export default function FloorPlanWorkspace({
   const [ruleDraft, setRuleDraft] = useState<HardwareRule[]>([]);
   const [jobFiles, setJobFiles] = useState<Array<{ _id: string; originalName?: string; mimetype?: string }>>([]);
   const [filePick, setFilePick] = useState('');
+  const [vcb, setVcb] = useState('');
+  const [rectStart, setRectStart] = useState<Point | null>(null);
+  const [rectPreview, setRectPreview] = useState<Point | null>(null);
+  const [measurePoints, setMeasurePoints] = useState<Point[]>([]);
+  const [measureLive, setMeasureLive] = useState<Point | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [sheetExtent, setSheetExtent] = useState({ w: BLANK_SHEET.gridWidth, h: BLANK_SHEET.gridHeight });
+  const lastCopyDeltaRef = useRef<Point | null>(null);
+  const rotatePivotRef = useRef<Point | null>(null);
+  const vcbRef = useRef('');
+  const commitVcbRef = useRef<() => void>(() => {});
   const svgRef = useRef<SVGSVGElement | null>(null);
   const objectsRef = useRef(objects);
   const pastRef = useRef<PlanObject[][]>([]);
@@ -802,6 +882,7 @@ export default function FloorPlanWorkspace({
     planLast?: Point;
     originObject?: Point;
     anchor?: Point;
+    copyOrigin?: Point;
     originX?: number;
     originY?: number;
     moved?: boolean;
@@ -849,6 +930,12 @@ export default function FloorPlanWorkspace({
           setSupplies(Array.isArray(first.supplies) ? first.supplies : []);
           setBg(null);
           setBgFailed(false);
+          if (!first.background?.fileId) {
+            const units = blankUnitsPerInch();
+            const left = units * 40;
+            setView({ x: -left - 20, y: -40, w: left + BLANK_SHEET.gridWidth + 80, h: BLANK_SHEET.gridHeight + 80 });
+            setSheetExtent({ w: BLANK_SHEET.gridWidth, h: BLANK_SHEET.gridHeight });
+          }
           if (named !== first.objects) {
             setPlans((prev) => prev.map((plan) => (plan.id === first.id ? { ...plan, objects: named } : plan)));
             setDirty(true);
@@ -1072,6 +1159,12 @@ export default function FloorPlanWorkspace({
     setRubber(null);
     setGuides([]);
     setCalPoints([]);
+    setRectStart(null);
+    setRectPreview(null);
+    setMeasurePoints([]);
+    setMeasureLive(null);
+    setContextMenu(null);
+    if (next !== 'rotate' && next !== 'rect' && next !== 'measure') setVcb('');
     if (next === 'erase') setSelectedId(null);
     if (next === 'newel') {
       setSelectedId(null);
@@ -1140,6 +1233,22 @@ export default function FloorPlanWorkspace({
     railContinueRef.current = null;
     setCurveStep(null);
     setWallDraft(null);
+    setRectStart(null);
+    setRectPreview(null);
+    setMeasurePoints([]);
+    setMeasureLive(null);
+    setVcb('');
+    setContextMenu(null);
+    setHighlight([]);
+    lastCopyDeltaRef.current = null;
+    setSheetExtent({ w: BLANK_SHEET.gridWidth, h: BLANK_SHEET.gridHeight });
+    if (!plan.background?.fileId) {
+      const units = blankUnitsPerInch();
+      const left = units * 40;
+      setView({ x: -left - 20, y: -40, w: left + BLANK_SHEET.gridWidth + 80, h: BLANK_SHEET.gridHeight + 80 });
+    } else {
+      setView({ x: -40, y: -40, w: 1400, h: 900 });
+    }
   }
 
   async function removePlan() {
@@ -1377,6 +1486,19 @@ export default function FloorPlanWorkspace({
     });
     if (nearest) return { id: nearest.id, type: 'post' as const };
     for (const obj of current) {
+      if (obj.type === 'rect' && rectHit(obj, pt, drawScale, pad)) {
+        return { id: obj.id, type: 'rect' as const };
+      }
+      if (obj.type === 'group') {
+        const childHit = (obj.children || []).some((child) => (
+          child.type === 'rect' ? rectHit(child, pt, drawScale, pad) : Math.hypot((child.x || 0) - pt.x, (child.y || 0) - pt.y) <= pad + 12
+        ));
+        if (childHit || Math.hypot((obj.x || 0) - pt.x, (obj.y || 0) - pt.y) <= pad + 12) {
+          return { id: obj.id, type: 'group' as const };
+        }
+      }
+    }
+    for (const obj of current) {
       if (obj.type === 'rail') {
         for (let index = 0; index < (obj.points || []).length; index += 1) {
           const point = obj.points![index];
@@ -1436,8 +1558,25 @@ export default function FloorPlanWorkspace({
     event.preventDefault();
     if (!svgRef.current) return;
     const hit = hitTest(planPoint(event, svgRef.current));
-    if (!hit || (hit.type !== 'post' && hit.type !== 'rail')) return;
     const chosen = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+    const drafting = objectsRef.current.filter((obj) => isDraftingShape(obj) && (
+      hit && chosen.includes(hit.id) ? chosen.includes(obj.id) : (hit ? obj.id === hit.id : chosen.includes(obj.id))
+    ));
+    if (drafting.length || (hit && isDraftingShape(objectsRef.current.find((obj) => obj.id === hit.id)))) {
+      const ids = drafting.length
+        ? drafting.map((obj) => obj.id)
+        : (hit ? [hit.id] : chosen.filter((id) => isDraftingShape(objectsRef.current.find((obj) => obj.id === id))));
+      if (hit && !chosen.includes(hit.id)) {
+        setSelectedId(hit.id);
+        setHighlight(ids);
+      } else if (ids.length) {
+        setHighlight(ids);
+        setSelectedId(ids[0]);
+      }
+      setContextMenu({ x: event.clientX, y: event.clientY });
+      return;
+    }
+    if (!hit || (hit.type !== 'post' && hit.type !== 'rail')) return;
     const posts = chosen.includes(hit.id)
       ? objectsRef.current.filter((obj) => (obj.type === 'post' || obj.type === 'rail') && chosen.includes(obj.id))
       : objectsRef.current.filter((obj) => obj.id === hit.id);
@@ -1447,6 +1586,93 @@ export default function FloorPlanWorkspace({
     }
     setEditingIds(posts.map((post) => post.id));
   }
+
+  function growSheetToFit(list: PlanObject[]) {
+    if (background?.fileId) return;
+    const bounds = selectionBounds(list, list.map((obj) => obj.id), drawScale);
+    if (!bounds) return;
+    const needW = Math.max(BLANK_SHEET.gridWidth, bounds.x + bounds.w + blankUnitsPerInch() * 24);
+    const needH = Math.max(BLANK_SHEET.gridHeight, Math.abs(Math.min(0, bounds.y)) + bounds.h + blankUnitsPerInch() * 24);
+    setSheetExtent((current) => (
+      needW > current.w || needH > current.h
+        ? { w: Math.max(current.w, needW), h: Math.max(current.h, needH) }
+        : current
+    ));
+    setView((current) => {
+      if (bounds.x + bounds.w < current.x + current.w && bounds.y + bounds.h < current.y + current.h && bounds.x > current.x && bounds.y > current.y) {
+        return current;
+      }
+      const pad = blankUnitsPerInch() * 18;
+      return {
+        x: Math.min(current.x, bounds.x - pad),
+        y: Math.min(current.y, bounds.y - pad),
+        w: Math.max(current.w, bounds.w + pad * 2),
+        h: Math.max(current.h, bounds.h + pad * 2),
+      };
+    });
+  }
+
+  function placeRectangle(origin: Point, wIn: number, dIn: number) {
+    const next: PlanObject = {
+      id: uid(),
+      type: 'rect',
+      x: origin.x,
+      y: origin.y,
+      wIn,
+      dIn,
+      rotation: 0,
+    };
+    const list = [...objectsRef.current, next];
+    mutate(list);
+    setSelectedId(next.id);
+    setHighlight([next.id]);
+    setRectStart(null);
+    setRectPreview(null);
+    setVcb('');
+    growSheetToFit(list);
+  }
+
+  function commitVcb() {
+    const text = vcb.trim();
+    if (!text) return;
+    const count = parseArrayCount(text);
+    if (count != null) {
+      const ids = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+      const delta = lastCopyDeltaRef.current;
+      if (!ids.length || !delta) {
+        toast.error('Move a copy first, then type *n');
+        return;
+      }
+      const result = arrayCopies(objectsRef.current, ids, delta, count, uid);
+      mutate(result.objects);
+      setHighlight(result.cloneIds);
+      setSelectedId(result.cloneIds[result.cloneIds.length - 1] || null);
+      setVcb('');
+      growSheetToFit(result.objects);
+      return;
+    }
+    if (tool === 'rotate') {
+      const degrees = parseDegrees(text);
+      if (degrees == null) return;
+      const ids = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+      if (!ids.length) return;
+      const center = rotatePivotRef.current || selectionCenter(objectsRef.current, ids);
+      mutate(rotateObjects(objectsRef.current, ids, center, degrees));
+      setVcb('');
+      return;
+    }
+    if (tool === 'rect' && rectStart) {
+      const pair = parseInchPair(text);
+      if (!pair) {
+        toast.error('Type width,depth in inches, like 42,10');
+        return;
+      }
+      placeRectangle(rectStart, pair.w, pair.d);
+      return;
+    }
+  }
+  vcbRef.current = vcb;
+  commitVcbRef.current = commitVcb;
 
   function onPointerDown(event: React.PointerEvent<SVGSVGElement>) {
     if (!svgRef.current || event.button === 2) return;
@@ -1529,6 +1755,67 @@ export default function FloorPlanWorkspace({
         ids: highlight.includes(hit.id) ? highlight.slice() : [hit.id],
         last: { x: event.clientX, y: event.clientY },
         planLast: pt,
+        originX: event.clientX,
+        originY: event.clientY,
+        moved: false,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (tool === 'rect') {
+      if (!rectStart) {
+        setRectStart(pt);
+        setRectPreview(pt);
+      } else {
+        const wIn = Math.abs(pt.x - rectStart.x) / drawScale;
+        const dIn = Math.abs(pt.y - rectStart.y) / drawScale;
+        if (wIn >= 0.5 && dIn >= 0.5) {
+          placeRectangle(
+            { x: Math.min(rectStart.x, pt.x), y: Math.min(rectStart.y, pt.y) },
+            Math.round(wIn * 100) / 100,
+            Math.round(dIn * 100) / 100,
+          );
+        } else {
+          setRectStart(pt);
+          setRectPreview(pt);
+        }
+      }
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (tool === 'measure') {
+      if (!measurePoints.length) {
+        setMeasurePoints([pt]);
+        setMeasureLive(pt);
+      } else if (measurePoints.length === 1) {
+        setMeasurePoints([measurePoints[0], pt]);
+        setMeasureLive(null);
+        const inches = Math.hypot(pt.x - measurePoints[0].x, pt.y - measurePoints[0].y) / drawScale;
+        setVcb(formatMeasure(inches));
+      } else {
+        setMeasurePoints([pt]);
+        setMeasureLive(pt);
+      }
+      return;
+    }
+    if (tool === 'rotate') {
+      const ids = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+      if (!ids.length) return;
+      const center = selectionCenter(objectsRef.current, ids);
+      rotatePivotRef.current = center;
+      dragRef.current = {
+        kind: 'pending-rotate',
+        ids,
+        anchor: center,
+        planLast: pt,
+        base: objectsRef.current.map((obj) => ({
+          ...obj,
+          points: obj.points?.map((point) => ({ ...point, snap: point.snap ? { ...point.snap } : point.snap })),
+          children: obj.children?.map((child) => ({ ...child })),
+          footprint: obj.footprint ? { ...obj.footprint } : obj.footprint,
+          hardware: obj.hardware?.map((line) => ({ ...line })),
+        })),
+        last: { x: event.clientX, y: event.clientY },
         originX: event.clientX,
         originY: event.clientY,
         moved: false,
@@ -1631,13 +1918,19 @@ export default function FloorPlanWorkspace({
     const railNear = tool === 'rail' ? nearestPost(pt) : null;
     const nextHover = railNear?.post.id || ((under?.type === 'post' || under?.type === 'rail') ? under.id : null);
     setHoverId((current) => (current === nextHover ? current : nextHover));
-    if (tool === 'move' || tool === 'scale') setCursor(pt);
+    if (tool === 'move' || tool === 'scale' || tool === 'rotate') setCursor(pt);
+    if (tool === 'rect' && rectStart) setRectPreview(pt);
+    if (tool === 'measure' && measurePoints.length === 1) {
+      setMeasureLive(pt);
+      const inches = Math.hypot(pt.x - measurePoints[0].x, pt.y - measurePoints[0].y) / drawScale;
+      setVcb(formatMeasure(inches));
+    }
     const placingPost = tool === 'newel' && drag?.kind !== 'object' && drag?.kind !== 'point' && drag?.kind !== 'pending-move';
     if (placingPost) {
       const lined = linedUp(pt.x, pt.y);
       setCursor({ x: lined.x, y: lined.y });
       setGuides(lined.guides);
-    } else if (tool === 'wall' || tool === 'curve' || tool === 'erase') {
+    } else if (tool === 'wall' || tool === 'curve' || tool === 'erase' || tool === 'rect' || tool === 'measure') {
       setCursor(pt);
     }
     if (drag?.kind === 'erase') {
@@ -1682,16 +1975,28 @@ export default function FloorPlanWorkspace({
           drag.originObject = { x: moving.x || 0, y: moving.y || 0 };
           drag.anchor = { x: drag.planLast.x, y: drag.planLast.y };
         }
+        drag.copyOrigin = selectionCenter(objectsRef.current, ids);
         drag.kind = 'object';
       } else if (drag.kind === 'pending-scale') {
         pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
         drag.kind = 'scale';
+      } else if (drag.kind === 'pending-rotate') {
+        pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
+        drag.kind = 'rotate';
       } else if (drag.kind === 'pending-pan') {
         drag.kind = 'pan';
         drag.last = { x: clientX, y: clientY };
       } else if (drag.kind === 'pending-select') {
         drag.kind = 'select';
       }
+    }
+    if (drag.kind === 'rotate' && drag.anchor && drag.planLast && drag.base && drag.ids) {
+      const start = Math.atan2(drag.planLast.y - drag.anchor.y, drag.planLast.x - drag.anchor.x);
+      const now = Math.atan2(pt.y - drag.anchor.y, pt.x - drag.anchor.x);
+      const degrees = ((now - start) * 180) / Math.PI;
+      showObjects(rotateObjects(drag.base, drag.ids, drag.anchor, degrees));
+      setVcb(`${Math.round(degrees * 10) / 10}`);
+      return;
     }
     if (drag.kind === 'select' && drag.planLast) {
       const ids = idsInRect(objectsRef.current, drag.planLast, pt, scale);
@@ -1725,18 +2030,22 @@ export default function FloorPlanWorkspace({
         const rawX = drag.originObject.x + (pt.x - drag.anchor.x);
         const rawY = drag.originObject.y + (pt.y - drag.anchor.y);
         const lined = linedUp(rawX, rawY, group);
-        const dx = lined.x - (moving.x || 0);
-        const dy = lined.y - (moving.y || 0);
-        setGuides(lined.guides);
+        let dx = lined.x - (moving.x || 0);
+        let dy = lined.y - (moving.y || 0);
+        const snapped = snapOffsetToCorners(objectsRef.current, group, dx, dy, drawScale, planUnits(10));
+        dx = snapped.dx;
+        dy = snapped.dy;
+        setGuides(snapped.guides.length ? snapped.guides : lined.guides);
         if (dx || dy) showObjects(shiftSelection(objectsRef.current, group, dx, dy));
         return;
       }
-      if (drag.kind === 'object' && group.length > 1) {
-        hideGuides();
-        const dx = pt.x - drag.planLast.x;
-        const dy = pt.y - drag.planLast.y;
-        drag.planLast = pt;
-        if (dx || dy) showObjects(shiftSelection(objectsRef.current, group, dx, dy));
+      if (drag.kind === 'object' && (group.length > 1 || moving?.type === 'rect' || moving?.type === 'group')) {
+        const rawDx = pt.x - drag.planLast.x;
+        const rawDy = pt.y - drag.planLast.y;
+        const snapped = snapOffsetToCorners(objectsRef.current, group, rawDx, rawDy, drawScale, planUnits(10));
+        setGuides(snapped.guides);
+        drag.planLast = { x: drag.planLast.x + snapped.dx, y: drag.planLast.y + snapped.dy };
+        if (snapped.dx || snapped.dy) showObjects(shiftSelection(objectsRef.current, group, snapped.dx, snapped.dy));
         return;
       }
       hideGuides();
@@ -1786,9 +2095,14 @@ export default function FloorPlanWorkspace({
     }
     const drag = dragRef.current;
     if (drag?.kind === 'erase') erasedRef.current = new Set();
-    if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'scale')) {
+    if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'scale' || drag.kind === 'rotate')) {
+      if (drag.kind === 'object' && copyModeRef.current && drag.copyOrigin && drag.ids?.length) {
+        const now = selectionCenter(objectsRef.current, drag.ids);
+        lastCopyDeltaRef.current = { x: now.x - drag.copyOrigin.x, y: now.y - drag.copyOrigin.y };
+      }
       setSheetObjects(objectsRef.current);
       markEdit();
+      growSheetToFit(objectsRef.current);
     }
     if (drag?.kind === 'select') {
       setMarquee(null);
@@ -2165,10 +2479,24 @@ export default function FloorPlanWorkspace({
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (event.key !== 'Control') copyTapRef.current = false;
       if (event.key === 'Escape') {
+        setRectStart(null);
+        setRectPreview(null);
+        setMeasurePoints([]);
+        setMeasureLive(null);
+        setVcb('');
+        setContextMenu(null);
         actionsRef.current.chooseTool('select');
       } else if (event.key === 'Enter') {
+        if (vcbRef.current.trim()) {
+          commitVcbRef.current();
+          event.preventDefault();
+          return;
+        }
         actionsRef.current.finishRail(false);
         if (actionsRef.current.hasWall) actionsRef.current.finishWall();
+      } else if (event.key === 'Backspace' && vcbRef.current) {
+        setVcb((current) => current.slice(0, -1));
+        event.preventDefault();
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && actionsRef.current.hasSelection) {
         actionsRef.current.removeSelected();
         event.preventDefault();
@@ -2181,10 +2509,14 @@ export default function FloorPlanWorkspace({
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         actionsRef.current.undo();
         event.preventDefault();
+      } else if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat && /^[0-9.,*\-=xX]$/.test(event.key)) {
+        setVcb((current) => `${current}${event.key}`);
+        event.preventDefault();
       } else if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.repeat) {
         const key = event.key === ' ' ? ' ' : event.key.toLowerCase();
         const next = key === ' ' ? 'select' : TOOL_KEYS[key];
         if (next) {
+          setVcb('');
           actionsRef.current.chooseTool(next);
           event.preventDefault();
         }
@@ -2266,10 +2598,24 @@ export default function FloorPlanWorkspace({
   }
 
   const showPieces = !background?.fileId || Boolean(bg) || bgFailed;
+  const blankMode = !background?.fileId;
+  const sheetUnits = blankMode ? Math.max(drawScale, blankUnitsPerInch()) : drawScale;
+  const blankDots = blankMode
+    ? blankGridDots(sheetExtent.w, sheetExtent.h, BLANK_SHEET.spacingIn, sheetUnits)
+    : { dots: [] as Array<{ x: number; y: number; major: boolean }>, pitch: 0 };
+  const scheduleRows = blankMode ? hardwareTotals(objects).slice(0, 20) : [];
+  const scheduleWidth = sheetUnits * 36;
+  const scheduleLeft = -scheduleWidth - sheetUnits * 2;
 
   const eraseHoverId = tool === 'erase' && cursor ? hitTest(cursor)?.id || null : null;
   const activeTool = DRAW_TOOLS.find((item) => item.id === tool);
   const toolLabel = `${activeTool?.key ? `${activeTool.key}  ${activeTool.label}` : (activeTool?.label || 'Select')}${tool === 'move' && copyMode ? '  +' : ''}`;
+  const measureInches = measurePoints.length
+    ? Math.hypot(
+      (measurePoints[1] || measureLive || measurePoints[0]).x - measurePoints[0].x,
+      (measurePoints[1] || measureLive || measurePoints[0]).y - measurePoints[0].y,
+    ) / drawScale
+    : null;
 
   const layout = (
     <Box
@@ -2300,7 +2646,7 @@ export default function FloorPlanWorkspace({
                 borderColor: 'divider',
                 borderRadius: 1,
                 overflow: 'hidden',
-                bgcolor: background ? '#111' : '#fafafa',
+                bgcolor: background ? '#111' : '#e3ebf0',
               }}
             >
               {editingPosts.length > 0 && (
@@ -2321,6 +2667,72 @@ export default function FloorPlanWorkspace({
               >
                 {toolLabel}
               </Typography>
+              <Box
+                sx={{
+                  position: 'absolute',
+                  left: '50%',
+                  bottom: 10,
+                  transform: 'translateX(-50%)',
+                  zIndex: 3,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1,
+                  px: 1.25,
+                  py: 0.5,
+                  borderRadius: 1,
+                  bgcolor: 'rgba(255,255,255,0.92)',
+                  border: '1px solid',
+                  borderColor: 'divider',
+                  boxShadow: 1,
+                  minWidth: 220,
+                }}
+              >
+                <Typography variant="caption" color="text.secondary">Measurements</Typography>
+                <Box
+                  component="input"
+                  value={vcb}
+                  onChange={(event) => setVcb(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      commitVcb();
+                    }
+                  }}
+                  placeholder={tool === 'rect' ? '42,10' : tool === 'rotate' ? '90' : '*12'}
+                  sx={{
+                    border: 0,
+                    outline: 0,
+                    bgcolor: 'transparent',
+                    font: 'inherit',
+                    fontSize: 14,
+                    width: 120,
+                    color: 'inherit',
+                  }}
+                />
+              </Box>
+              <Menu
+                open={Boolean(contextMenu)}
+                onClose={() => setContextMenu(null)}
+                anchorReference="anchorPosition"
+                anchorPosition={contextMenu ? { top: contextMenu.y, left: contextMenu.x } : undefined}
+              >
+                <MenuItem
+                  onClick={() => {
+                    const ids = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+                    const result = createGroup(objectsRef.current, ids, uid);
+                    setContextMenu(null);
+                    if (!result) {
+                      toast.error('Select rectangles to group');
+                      return;
+                    }
+                    mutate(result.objects);
+                    setSelectedId(result.groupId);
+                    setHighlight([result.groupId]);
+                  }}
+                >
+                  Create group
+                </MenuItem>
+              </Menu>
               <svg
                 ref={svgRef}
                 viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
@@ -2339,7 +2751,48 @@ export default function FloorPlanWorkspace({
                   if (tool === 'wall') finishWall(true);
                 }}
               >
-                {!background && (
+                {blankMode && (
+                  <g style={{ pointerEvents: 'none' }}>
+                    <rect x={view.x} y={view.y} width={view.w} height={view.h} fill="#e3ebf0" />
+                    <rect
+                      x={scheduleLeft}
+                      y={-sheetUnits * 4}
+                      width={scheduleWidth + sheetExtent.w + sheetUnits * 8}
+                      height={sheetExtent.h + sheetUnits * 12}
+                      fill="#fff"
+                    />
+                    {Array.from({ length: 20 }, (_, index) => {
+                      const rowH = sheetExtent.h / 20;
+                      const y = index * rowH;
+                      const shaded = index % 2 === 0;
+                      const line = scheduleRows[index];
+                      return (
+                        <g key={`sched-${index}`}>
+                          {shaded && <rect x={scheduleLeft + sheetUnits} y={y} width={scheduleWidth - sheetUnits * 2} height={rowH} fill="#f6f9fb" />}
+                          <text x={scheduleLeft + sheetUnits * 2} y={y + rowH * 0.62} fontSize={Math.max(10, sheetUnits * 1.6)} fill="#162f47">
+                            {line ? `${line.qty}  ${line.code}` : ''}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    <path
+                      d={`M ${scheduleLeft + sheetUnits} 0 H ${-sheetUnits} V ${sheetExtent.h} H ${scheduleLeft + sheetUnits} Z`}
+                      fill="none"
+                      stroke="#8aa1b1"
+                      strokeWidth={1.2}
+                    />
+                    {blankDots.dots.map((dot, index) => (
+                      <circle
+                        key={`dot-${index}`}
+                        cx={dot.x}
+                        cy={dot.y}
+                        r={dot.major ? 2.25 : 1.55}
+                        fill={dot.major ? '#3078a1' : '#90a7b7'}
+                      />
+                    ))}
+                  </g>
+                )}
+                {!blankMode && !background && (
                   <>
                     <defs>
                       <pattern id="floor-plan-grid" width={grid} height={grid} patternUnits="userSpaceOnUse">
@@ -2352,7 +2805,7 @@ export default function FloorPlanWorkspace({
                 {bg && (
                   <image href={bg.url} x={0} y={0} width={bg.width} height={bg.height} style={{ pointerEvents: 'none' }} />
                 )}
-                {showPieces && hardwareTotals(objects).map((row, index) => {
+                {showPieces && !blankMode && hardwareTotals(objects).map((row, index) => {
                   const cell = pageCells[index];
                   if (!cell) return null;
                   return (
@@ -2441,6 +2894,49 @@ export default function FloorPlanWorkspace({
                             {obj.name || 'Rail'}
                           </text>
                         )}
+                      </g>
+                    );
+                  }
+                  if (obj.type === 'rect') {
+                    const w = (Number(obj.wIn) || 0) * drawScale;
+                    const h = (Number(obj.dIn) || 0) * drawScale;
+                    const rot = Number(obj.rotation) || 0;
+                    return (
+                      <rect
+                        key={obj.id}
+                        x={obj.x || 0}
+                        y={obj.y || 0}
+                        width={w}
+                        height={h}
+                        transform={`rotate(${rot} ${(obj.x || 0) + w / 2} ${(obj.y || 0) + h / 2})`}
+                        fill={picked ? 'rgba(255,224,130,0.35)' : 'rgba(58,61,70,0.08)'}
+                        stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : PLAN_INK}
+                        strokeWidth={picked || eraseHover ? 2.5 : 1.5}
+                      />
+                    );
+                  }
+                  if (obj.type === 'group') {
+                    return (
+                      <g key={obj.id}>
+                        {(obj.children || []).map((child) => {
+                          if (child.type !== 'rect') return null;
+                          const w = (Number(child.wIn) || 0) * drawScale;
+                          const h = (Number(child.dIn) || 0) * drawScale;
+                          const rot = Number(child.rotation) || 0;
+                          return (
+                            <rect
+                              key={child.id}
+                              x={child.x || 0}
+                              y={child.y || 0}
+                              width={w}
+                              height={h}
+                              transform={`rotate(${rot} ${(child.x || 0) + w / 2} ${(child.y || 0) + h / 2})`}
+                              fill={picked ? 'rgba(255,224,130,0.35)' : 'rgba(58,61,70,0.08)'}
+                              stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : PLAN_INK}
+                              strokeWidth={picked || eraseHover ? 2.5 : 1.5}
+                            />
+                          );
+                        })}
                       </g>
                     );
                   }
@@ -2589,6 +3085,54 @@ export default function FloorPlanWorkspace({
                     strokeWidth={Math.max(1, view.w / 700)}
                     style={{ pointerEvents: 'none' }}
                   />
+                )}
+                {rectStart && rectPreview && (
+                  <rect
+                    x={Math.min(rectStart.x, rectPreview.x)}
+                    y={Math.min(rectStart.y, rectPreview.y)}
+                    width={Math.abs(rectPreview.x - rectStart.x)}
+                    height={Math.abs(rectPreview.y - rectStart.y)}
+                    fill="rgba(58,61,70,0.08)"
+                    stroke={PLAN_INK}
+                    strokeDasharray="6 4"
+                    strokeWidth={1.5}
+                    style={{ pointerEvents: 'none' }}
+                  />
+                )}
+                {measurePoints.length > 0 && (
+                  <g style={{ pointerEvents: 'none' }}>
+                    <line
+                      x1={measurePoints[0].x}
+                      y1={measurePoints[0].y}
+                      x2={(measurePoints[1] || measureLive || measurePoints[0]).x}
+                      y2={(measurePoints[1] || measureLive || measurePoints[0]).y}
+                      stroke="#106a9b"
+                      strokeWidth={Math.max(1.5, view.w / 900)}
+                    />
+                    <circle cx={measurePoints[0].x} cy={measurePoints[0].y} r={4} fill="#106a9b" />
+                    {(measurePoints[1] || measureLive) && (
+                      <circle
+                        cx={(measurePoints[1] || measureLive)!.x}
+                        cy={(measurePoints[1] || measureLive)!.y}
+                        r={4}
+                        fill="#106a9b"
+                      />
+                    )}
+                    {measureInches != null && (
+                      <text
+                        x={((measurePoints[0].x + (measurePoints[1] || measureLive || measurePoints[0]).x) / 2)}
+                        y={((measurePoints[0].y + (measurePoints[1] || measureLive || measurePoints[0]).y) / 2) - 8}
+                        textAnchor="middle"
+                        fontSize={14}
+                        fill="#106a9b"
+                        stroke="#fff"
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                      >
+                        {formatMeasure(measureInches)}
+                      </text>
+                    )}
+                  </g>
                 )}
                 {rubber && (
                   rubber.kind === 'mountEdge'

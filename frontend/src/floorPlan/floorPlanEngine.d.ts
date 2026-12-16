@@ -36,6 +36,8 @@ export type PlanObject = {
   b?: Point;
   widthIn?: number;
   lengthIn?: number;
+  wIn?: number;
+  dIn?: number;
   treadCount?: number;
   rotation?: number;
   mountingEdges?: number[];
@@ -43,6 +45,7 @@ export type PlanObject = {
   fittingKind?: string;
   sharedKey?: string;
   railId?: string;
+  children?: PlanObject[];
 };
 
 export type FloorPlanDoc = {

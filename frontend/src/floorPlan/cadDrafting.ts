@@ -1,0 +1,335 @@
+import type { PlanObject, Point } from '@paarth/floor-plan-engine';
+
+export const BLANK_SHEET = {
+  scaleRatio: 48,
+  spacingIn: 12,
+  originX: 345,
+  originY: 984,
+  gridWidth: 930,
+  gridHeight: 870,
+  pageW: 1320,
+  pageH: 1020,
+  unitsPerPrintedInch: 120,
+};
+
+export function blankUnitsPerInch(scaleRatio = BLANK_SHEET.scaleRatio) {
+  return BLANK_SHEET.unitsPerPrintedInch / scaleRatio;
+}
+
+export function parseInchPair(raw: string): { w: number; d: number } | null {
+  const text = String(raw || '').trim().replace(/"/g, '');
+  if (!text) return null;
+  const parts = text.split(/[,x×\s]+/i).map((part) => part.trim()).filter(Boolean);
+  if (parts.length !== 2) return null;
+  const w = Number(parts[0]);
+  const d = Number(parts[1]);
+  if (!(w > 0) || !(d > 0) || !Number.isFinite(w) || !Number.isFinite(d)) return null;
+  return { w, d };
+}
+
+export function parseArrayCount(raw: string): number | null {
+  const text = String(raw || '').trim().toLowerCase();
+  const match = text.match(/^[*=x]\s*(\d+)\s*$/);
+  if (!match) return null;
+  const count = Number(match[1]);
+  if (!Number.isInteger(count) || count < 1 || count > 200) return null;
+  return count;
+}
+
+export function parseDegrees(raw: string): number | null {
+  const text = String(raw || '').trim().replace(/°/g, '');
+  if (!text || /[,x*]/i.test(text)) return null;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
+}
+
+export function isDraftingShape(obj: PlanObject | null | undefined) {
+  return Boolean(obj && (obj.type === 'rect' || obj.type === 'group'));
+}
+
+export function rectCorners(obj: PlanObject, scale: number): Point[] {
+  const w = (Number(obj.wIn) || 0) * scale;
+  const h = (Number(obj.dIn) || 0) * scale;
+  const x = obj.x || 0;
+  const y = obj.y || 0;
+  const rad = ((Number(obj.rotation) || 0) * Math.PI) / 180;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const local = [
+    { x: -w / 2, y: -h / 2 },
+    { x: w / 2, y: -h / 2 },
+    { x: w / 2, y: h / 2 },
+    { x: -w / 2, y: h / 2 },
+  ];
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return local.map((point) => ({
+    x: cx + point.x * cos - point.y * sin,
+    y: cy + point.x * sin + point.y * cos,
+  }));
+}
+
+export function rectHit(obj: PlanObject, pt: Point, scale: number, pad = 0) {
+  const corners = rectCorners(obj, scale);
+  if (corners.length < 4) return false;
+  let inside = false;
+  for (let i = 0, j = corners.length - 1; i < corners.length; j = i, i += 1) {
+    const yi = corners[i].y;
+    const yj = corners[j].y;
+    const intersect = yi > pt.y !== yj > pt.y
+      && pt.x < ((corners[j].x - corners[i].x) * (pt.y - yi)) / (yj - yi || 0.00001) + corners[i].x;
+    if (intersect) inside = !inside;
+  }
+  if (inside) return true;
+  if (pad <= 0) return false;
+  for (let i = 0; i < corners.length; i += 1) {
+    const a = corners[i];
+    const b = corners[(i + 1) % corners.length];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 ? ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    if (Math.hypot(pt.x - (a.x + dx * t), pt.y - (a.y + dy * t)) <= pad) return true;
+  }
+  return false;
+}
+
+export function rotatePoint(point: Point, center: Point, degrees: number): Point {
+  const rad = (degrees * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = point.x - center.x;
+  const dy = point.y - center.y;
+  return {
+    x: center.x + dx * cos - dy * sin,
+    y: center.y + dx * sin + dy * cos,
+  };
+}
+
+export function rotateObjects(objects: PlanObject[], ids: string[], center: Point, degrees: number) {
+  const moving = new Set(ids);
+  return objects.map((obj) => {
+    if (!moving.has(obj.id)) return obj;
+    if (obj.type === 'rect' || obj.type === 'post' || obj.type === 'group' || obj.type === 'flight' || obj.type === 'fitting') {
+      const next = rotatePoint({ x: obj.x || 0, y: obj.y || 0 }, center, degrees);
+      return {
+        ...obj,
+        x: next.x,
+        y: next.y,
+        rotation: ((Number(obj.rotation) || 0) + degrees + 3600) % 360,
+        children: obj.children?.map((child) => rotateNested(child, { x: obj.x || 0, y: obj.y || 0 }, next, degrees)),
+      };
+    }
+    if (obj.points) {
+      return {
+        ...obj,
+        points: obj.points.map((point) => ({ ...point, ...rotatePoint(point, center, degrees) })),
+      };
+    }
+    if (obj.a && obj.b) {
+      return {
+        ...obj,
+        a: rotatePoint(obj.a, center, degrees),
+        b: rotatePoint(obj.b, center, degrees),
+      };
+    }
+    return obj;
+  });
+}
+
+function rotateNested(child: PlanObject, oldOrigin: Point, newOrigin: Point, degrees: number): PlanObject {
+  const local = { x: (child.x || 0) - oldOrigin.x, y: (child.y || 0) - oldOrigin.y };
+  const spun = rotatePoint({ x: oldOrigin.x + local.x, y: oldOrigin.y + local.y }, oldOrigin, degrees);
+  return {
+    ...child,
+    x: newOrigin.x + (spun.x - oldOrigin.x),
+    y: newOrigin.y + (spun.y - oldOrigin.y),
+    rotation: ((Number(child.rotation) || 0) + degrees + 3600) % 360,
+  };
+}
+
+export function selectionBounds(objects: PlanObject[], ids: string[], scale: number) {
+  const wanted = new Set(ids);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  objects.forEach((obj) => {
+    if (!wanted.has(obj.id)) return;
+    if (obj.type === 'rect') {
+      rectCorners(obj, scale).forEach((point) => {
+        minX = Math.min(minX, point.x);
+        minY = Math.min(minY, point.y);
+        maxX = Math.max(maxX, point.x);
+        maxY = Math.max(maxY, point.y);
+      });
+      return;
+    }
+    if (obj.x != null || obj.y != null) {
+      minX = Math.min(minX, obj.x || 0);
+      minY = Math.min(minY, obj.y || 0);
+      maxX = Math.max(maxX, obj.x || 0);
+      maxY = Math.max(maxY, obj.y || 0);
+    }
+    (obj.points || []).forEach((point) => {
+      minX = Math.min(minX, point.x);
+      minY = Math.min(minY, point.y);
+      maxX = Math.max(maxX, point.x);
+      maxY = Math.max(maxY, point.y);
+    });
+  });
+  if (!Number.isFinite(minX)) return null;
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+export function snapOffsetToCorners(
+  objects: PlanObject[],
+  ids: string[],
+  dx: number,
+  dy: number,
+  scale: number,
+  threshold: number,
+) {
+  const moving = new Set(ids);
+  const movingCorners: Point[] = [];
+  const fixedCorners: Point[] = [];
+  objects.forEach((obj) => {
+    const corners = obj.type === 'rect'
+      ? rectCorners(obj, scale)
+      : obj.type === 'post'
+        ? [{ x: obj.x || 0, y: obj.y || 0 }]
+        : (obj.points || []).map((point) => ({ x: point.x, y: point.y }));
+    if (moving.has(obj.id)) {
+      corners.forEach((point) => movingCorners.push({ x: point.x + dx, y: point.y + dy }));
+    } else {
+      corners.forEach((point) => fixedCorners.push(point));
+    }
+  });
+  let best = threshold + 0.001;
+  let snapDx = dx;
+  let snapDy = dy;
+  const guides: Array<{ axis: 'x' | 'y'; at: number; from: number; to: number }> = [];
+  movingCorners.forEach((from) => {
+    fixedCorners.forEach((to) => {
+      const dist = Math.hypot(from.x - to.x, from.y - to.y);
+      if (dist < best) {
+        best = dist;
+        snapDx = dx + (to.x - from.x);
+        snapDy = dy + (to.y - from.y);
+      }
+    });
+  });
+  if (best <= threshold) {
+    const at = { x: 0, y: 0 };
+    movingCorners.forEach((from) => {
+      const x = from.x + (snapDx - dx);
+      const y = from.y + (snapDy - dy);
+      at.x = x;
+      at.y = y;
+    });
+    guides.push({ axis: 'x', at: at.x, from: at.y - 18, to: at.y + 18 });
+    guides.push({ axis: 'y', at: at.y, from: at.x - 18, to: at.x + 18 });
+    return { dx: snapDx, dy: snapDy, guides };
+  }
+  return { dx, dy, guides: [] };
+}
+
+export function arrayCopies(objects: PlanObject[], ids: string[], delta: Point, count: number, makeId: () => string) {
+  let next = objects.slice();
+  let lastIds = ids.slice();
+  const allCloneIds: string[] = [];
+  for (let step = 0; step < count; step += 1) {
+    const idMap = new Map<string, string>();
+    lastIds.forEach((id) => idMap.set(id, makeId()));
+    const clones = next.filter((obj) => idMap.has(obj.id)).map((obj) => cloneDraft(obj, idMap.get(obj.id) || makeId(), delta));
+    next = [...next, ...clones];
+    lastIds = clones.map((obj) => obj.id);
+    allCloneIds.push(...lastIds);
+  }
+  return { objects: next, cloneIds: allCloneIds };
+}
+
+function cloneDraft(obj: PlanObject, id: string, delta: Point): PlanObject {
+  return {
+    ...obj,
+    id,
+    x: (obj.x || 0) + delta.x,
+    y: (obj.y || 0) + delta.y,
+    hardware: obj.hardware?.map((line) => ({ ...line })),
+    footprint: obj.footprint ? { ...obj.footprint } : obj.footprint,
+    points: obj.points?.map((point) => ({
+      ...point,
+      x: point.x + delta.x,
+      y: point.y + delta.y,
+      snap: point.snap ? { ...point.snap } : point.snap,
+    })),
+    children: obj.children?.map((child) => cloneDraft(child, `${id}:${child.id}`, delta)),
+    a: obj.a ? { x: obj.a.x + delta.x, y: obj.a.y + delta.y } : obj.a,
+    b: obj.b ? { x: obj.b.x + delta.x, y: obj.b.y + delta.y } : obj.b,
+  };
+}
+
+export function createGroup(objects: PlanObject[], ids: string[], makeId: () => string) {
+  const wanted = new Set(ids);
+  const children = objects.filter((obj) => wanted.has(obj.id) && isDraftingShape(obj));
+  if (!children.length) return null;
+  const rest = objects.filter((obj) => !wanted.has(obj.id) || !isDraftingShape(obj));
+  const xs = children.map((obj) => obj.x || 0);
+  const ys = children.map((obj) => obj.y || 0);
+  const origin = { x: Math.min(...xs), y: Math.min(...ys) };
+  const group: PlanObject = {
+    id: makeId(),
+    type: 'group',
+    name: 'Group',
+    x: origin.x,
+    y: origin.y,
+    rotation: 0,
+    children: children.map((child) => ({
+      ...child,
+      hardware: child.hardware?.map((line) => ({ ...line })),
+      footprint: child.footprint ? { ...child.footprint } : child.footprint,
+      points: child.points?.map((point) => ({ ...point, snap: point.snap ? { ...point.snap } : point.snap })),
+      children: child.children?.map((entry) => ({ ...entry })),
+    })),
+  };
+  return { objects: [...rest, group], groupId: group.id };
+}
+
+export function blankGridDots(extentW: number, extentH: number, spacingIn: number, unitsPerInch: number) {
+  const pitch = spacingIn * unitsPerInch;
+  const majorEvery = 5;
+  const dots: Array<{ x: number; y: number; major: boolean }> = [];
+  const cols = Math.ceil(extentW / pitch) + 1;
+  const rows = Math.ceil(extentH / pitch) + 1;
+  for (let i = 0; i < cols; i += 1) {
+    for (let j = 0; j < rows; j += 1) {
+      dots.push({
+        x: i * pitch,
+        y: j * pitch,
+        major: i % majorEvery === 0 && j % majorEvery === 0,
+      });
+    }
+  }
+  return { dots, pitch };
+}
+
+export function formatMeasure(inches: number | null) {
+  if (inches == null || !Number.isFinite(inches)) return '';
+  const abs = Math.abs(inches);
+  const feet = Math.floor(abs / 12);
+  const inch = Math.round((abs - feet * 12) * 16) / 16;
+  const whole = Math.floor(inch);
+  const frac = inch - whole;
+  const sixteenths = Math.round(frac * 16);
+  let n = sixteenths;
+  let d = 16;
+  while (n && n % 2 === 0 && d % 2 === 0) {
+    n /= 2;
+    d /= 2;
+  }
+  const fracText = n ? ` ${n}/${d}` : '';
+  const sign = inches < 0 ? '-' : '';
+  if (feet > 0) return `${sign}${feet}'-${whole}${fracText}"`;
+  return `${sign}${whole}${fracText}"`;
+}

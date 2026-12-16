@@ -10,7 +10,7 @@ const { isS3Configured } = require('../config/s3');
 const { getTenantContext } = require('../middleware/tenantContext');
 const { buildHardwareSheet } = require('../../../shared/floorPlanEngine.cjs');
 
-const OBJECT_TYPES = new Set(['wall', 'landing', 'flight', 'mountEdge', 'post', 'rail', 'fitting']);
+const OBJECT_TYPES = new Set(['wall', 'landing', 'flight', 'mountEdge', 'post', 'rail', 'fitting', 'rect', 'group']);
 const BACKGROUND_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf']);
 
 function canEditRules(user) {
@@ -164,6 +164,31 @@ function sanitizeObject(raw) {
     const b = point(raw.b);
     if (!a || !b) return null;
     return { ...base, a, b };
+  }
+  if (raw.type === 'rect') {
+    const wIn = finite(raw.wIn);
+    const dIn = finite(raw.dIn);
+    if (!(wIn > 0) || !(dIn > 0)) return null;
+    return {
+      ...base,
+      x: finite(raw.x) || 0,
+      y: finite(raw.y) || 0,
+      wIn: Math.min(2400, wIn),
+      dIn: Math.min(2400, dIn),
+      rotation: finite(raw.rotation) || 0,
+      name: String(raw.name || '').slice(0, 40),
+    };
+  }
+  if (raw.type === 'group') {
+    const children = sanitizeObjects(raw.children).filter((entry) => entry.type === 'rect' || entry.type === 'group');
+    return {
+      ...base,
+      x: finite(raw.x) || 0,
+      y: finite(raw.y) || 0,
+      rotation: finite(raw.rotation) || 0,
+      name: String(raw.name || 'Group').slice(0, 40),
+      children: children.slice(0, 200),
+    };
   }
   return {
     ...base,
