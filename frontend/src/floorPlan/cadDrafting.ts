@@ -190,6 +190,102 @@ export function blankGridPitch(unitsPerInch = blankUnitsPerInch(), spacingIn = B
   return spacingIn * unitsPerInch;
 }
 
+function segmentIntersection(a: Point, b: Point, c: Point, d: Point): Point | null {
+  const dx1 = b.x - a.x;
+  const dy1 = b.y - a.y;
+  const dx2 = d.x - c.x;
+  const dy2 = d.y - c.y;
+  const den = dx1 * dy2 - dy1 * dx2;
+  if (Math.abs(den) < 1e-9) return null;
+  const t = ((c.x - a.x) * dy2 - (c.y - a.y) * dx2) / den;
+  const u = ((c.x - a.x) * dy1 - (c.y - a.y) * dx1) / den;
+  if (t < -1e-6 || t > 1 + 1e-6 || u < -1e-6 || u > 1 + 1e-6) return null;
+  return { x: a.x + t * dx1, y: a.y + t * dy1 };
+}
+
+/**
+ * Split an axis-aligned (or lightly rotated) rectangle with a cutting segment
+ * when the cut hits opposite sides. Returns null if the cut does not bisect it.
+ */
+export function splitRectBySegment(
+  rect: PlanObject,
+  a: Point,
+  b: Point,
+  scale: number,
+  makeId: () => string,
+): { left: PlanObject; right: PlanObject } | null {
+  if (rect.type !== 'rect') return null;
+  const rotation = ((Number(rect.rotation) || 0) % 360 + 360) % 360;
+  if (rotation > 0.5 && rotation < 359.5) return null;
+  const w = (Number(rect.wIn) || 0) * scale;
+  const h = (Number(rect.dIn) || 0) * scale;
+  if (!(w > 1) || !(h > 1)) return null;
+  const x = rect.x || 0;
+  const y = rect.y || 0;
+  const edges: Array<{ name: 'left' | 'right' | 'top' | 'bottom'; p: Point; q: Point }> = [
+    { name: 'top', p: { x, y }, q: { x: x + w, y } },
+    { name: 'right', p: { x: x + w, y }, q: { x: x + w, y: y + h } },
+    { name: 'bottom', p: { x: x + w, y: y + h }, q: { x, y: y + h } },
+    { name: 'left', p: { x, y: y + h }, q: { x, y } },
+  ];
+  const hits: Array<{ name: 'left' | 'right' | 'top' | 'bottom'; point: Point }> = [];
+  edges.forEach((edge) => {
+    const hit = segmentIntersection(a, b, edge.p, edge.q);
+    if (!hit) return;
+    if (hits.some((entry) => Math.hypot(entry.point.x - hit.x, entry.point.y - hit.y) < 0.5)) return;
+    hits.push({ name: edge.name, point: hit });
+  });
+  if (hits.length < 2) return null;
+  const names = new Set(hits.map((hit) => hit.name));
+  const pad = Math.max(scale * 0.25, 0.5);
+  if (names.has('top') && names.has('bottom')) {
+    const cutX = (hits.find((hit) => hit.name === 'top')!.point.x + hits.find((hit) => hit.name === 'bottom')!.point.x) / 2;
+    if (cutX <= x + pad || cutX >= x + w - pad) return null;
+    const leftW = (cutX - x) / scale;
+    const rightW = (x + w - cutX) / scale;
+    return {
+      left: { ...rect, id: makeId(), wIn: Math.round(leftW * 1000) / 1000, dIn: Number(rect.dIn) || 0, x, y, rotation: 0 },
+      right: { ...rect, id: makeId(), wIn: Math.round(rightW * 1000) / 1000, dIn: Number(rect.dIn) || 0, x: cutX, y, rotation: 0 },
+    };
+  }
+  if (names.has('left') && names.has('right')) {
+    const cutY = (hits.find((hit) => hit.name === 'left')!.point.y + hits.find((hit) => hit.name === 'right')!.point.y) / 2;
+    if (cutY <= y + pad || cutY >= y + h - pad) return null;
+    const topD = (cutY - y) / scale;
+    const bottomD = (y + h - cutY) / scale;
+    return {
+      left: { ...rect, id: makeId(), wIn: Number(rect.wIn) || 0, dIn: Math.round(topD * 1000) / 1000, x, y, rotation: 0 },
+      right: { ...rect, id: makeId(), wIn: Number(rect.wIn) || 0, dIn: Math.round(bottomD * 1000) / 1000, x, y: cutY, rotation: 0 },
+    };
+  }
+  return null;
+}
+
+export function applyLineSplits(
+  objects: PlanObject[],
+  a: Point,
+  b: Point,
+  scale: number,
+  makeId: () => string,
+) {
+  const next: PlanObject[] = [];
+  const created: string[] = [];
+  objects.forEach((obj) => {
+    if (obj.type !== 'rect') {
+      next.push(obj);
+      return;
+    }
+    const split = splitRectBySegment(obj, a, b, scale, makeId);
+    if (!split) {
+      next.push(obj);
+      return;
+    }
+    next.push(split.left, split.right);
+    created.push(split.left.id, split.right.id);
+  });
+  return { objects: next, createdIds: created };
+}
+
 export function rectHit(obj: PlanObject, pt: Point, scale: number, pad = 0) {
   const corners = rectCorners(obj, scale);
   if (corners.length < 4) return false;

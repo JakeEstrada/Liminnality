@@ -47,6 +47,7 @@ import toast from 'react-hot-toast';
 import api from '../utils/axios';
 import { useAuth } from '../context/AuthContext';
 import {
+  applyLineSplits,
   arrayCopies,
   blankGridDots,
   blankGridPitch,
@@ -863,6 +864,8 @@ export default function FloorPlanWorkspace({
   const [vcb, setVcb] = useState('');
   const [rectStart, setRectStart] = useState<Point | null>(null);
   const [rectPreview, setRectPreview] = useState<Point | null>(null);
+  const [lineStart, setLineStart] = useState<Point | null>(null);
+  const [linePreview, setLinePreview] = useState<Point | null>(null);
   const [measurePoints, setMeasurePoints] = useState<Point[]>([]);
   const [measureLive, setMeasureLive] = useState<Point | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
@@ -1185,10 +1188,12 @@ export default function FloorPlanWorkspace({
     setCalPoints([]);
     setRectStart(null);
     setRectPreview(null);
+    setLineStart(null);
+    setLinePreview(null);
     setMeasurePoints([]);
     setMeasureLive(null);
     setContextMenu(null);
-    if (next !== 'rotate' && next !== 'rect' && next !== 'measure') setVcb('');
+    if (next !== 'rotate' && next !== 'rect' && next !== 'measure' && next !== 'line') setVcb('');
     if (next === 'erase') setSelectedId(null);
     if (next === 'newel') {
       setSelectedId(null);
@@ -1293,6 +1298,8 @@ export default function FloorPlanWorkspace({
     setWallDraft(null);
     setRectStart(null);
     setRectPreview(null);
+    setLineStart(null);
+    setLinePreview(null);
     setMeasurePoints([]);
     setMeasureLive(null);
     setVcb('');
@@ -1717,6 +1724,30 @@ export default function FloorPlanWorkspace({
     growSheetToFit(list);
   }
 
+  function placeLine(start: Point, end: Point) {
+    if (Math.hypot(end.x - start.x, end.y - start.y) < 1) return;
+    const line: PlanObject = {
+      id: uid(),
+      type: 'wall',
+      name: 'Line',
+      points: [start, end],
+      mountingEdges: [],
+    };
+    const split = applyLineSplits([...objectsRef.current, line], start, end, drawScale, uid);
+    mutate(split.objects);
+    if (split.createdIds.length) {
+      setHighlight(split.createdIds);
+      setSelectedId(split.createdIds[0] || null);
+    } else {
+      setSelectedId(line.id);
+      setHighlight([line.id]);
+    }
+    setLineStart(null);
+    setLinePreview(null);
+    setVcb('');
+    growSheetToFit(split.objects);
+  }
+
   function commitVcb() {
     const text = vcb.trim();
     if (!text) return;
@@ -1745,6 +1776,32 @@ export default function FloorPlanWorkspace({
       mutate(rotateObjects(objectsRef.current, ids, center, degrees));
       setVcb('');
       return;
+    }
+    if (tool === 'line' || lineStart) {
+      const inches = parseDistanceToInches(text);
+      if (inches != null && inches > 0) {
+        if (!lineStart) {
+          toast.error('Click a start point, aim the direction, then type the length');
+          return;
+        }
+        const aim = linePreview || cursor || { x: lineStart.x + drawScale, y: lineStart.y };
+        let dx = aim.x - lineStart.x;
+        let dy = aim.y - lineStart.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.001) {
+          dx = 1;
+          dy = 0;
+        } else {
+          dx /= len;
+          dy /= len;
+        }
+        const end = {
+          x: lineStart.x + dx * inches * drawScale,
+          y: lineStart.y + dy * inches * drawScale,
+        };
+        placeLine(lineStart, draftSnap(end));
+        return;
+      }
     }
     if (tool === 'rect' && rectStart) {
       const pair = parseInchPair(text);
@@ -1812,9 +1869,20 @@ export default function FloorPlanWorkspace({
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
-    if (tool === 'line' || tool === 'landing' || tool === 'mountEdge') {
-      const at = tool === 'line' ? draftSnap(pt) : pt;
-      setRubber({ kind: tool, start: at, current: at });
+    if (tool === 'line') {
+      const at = draftSnap(pt);
+      if (!lineStart) {
+        setLineStart(at);
+        setLinePreview(at);
+        setVcb('');
+      } else {
+        placeLine(lineStart, at);
+      }
+      ignoreClick.current = true;
+      return;
+    }
+    if (tool === 'landing' || tool === 'mountEdge') {
+      setRubber({ kind: tool, start: pt, current: pt });
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
@@ -2108,8 +2176,14 @@ export default function FloorPlanWorkspace({
       eraseAt(pt);
       return;
     }
+    if (tool === 'line' && lineStart) {
+      const at = draftSnap(pt);
+      setLinePreview(at);
+      setCursor(at);
+      return;
+    }
     if (rubber) {
-      setRubber({ ...rubber, current: rubber.kind === 'line' ? draftSnap(pt) : pt });
+      setRubber({ ...rubber, current: pt });
       return;
     }
     if (railRef.current && (tool === 'rail' || tool === 'curve') && drag?.kind !== 'pending-move' && drag?.kind !== 'object' && drag?.kind !== 'point') {
@@ -2306,17 +2380,9 @@ export default function FloorPlanWorkspace({
     }
     if (rubber && pt) {
       const { start, kind } = rubber;
-      const end = kind === 'line' ? draftSnap(pt) : pt;
+      const end = pt;
       if (Math.hypot(end.x - start.x, end.y - start.y) > 4) {
-        if (kind === 'line') {
-          mutate([...objectsRef.current, {
-            id: uid(),
-            type: 'wall',
-            name: 'Line',
-            points: [start, end],
-            mountingEdges: [],
-          }]);
-        } else if (kind === 'mountEdge') {
+        if (kind === 'mountEdge') {
           mutate([...objectsRef.current, { id: uid(), type: 'mountEdge', a: start, b: end }]);
         } else if (kind === 'landing') {
           mutate([...objectsRef.current, {
@@ -2668,6 +2734,8 @@ export default function FloorPlanWorkspace({
         }
         setRectStart(null);
         setRectPreview(null);
+        setLineStart(null);
+        setLinePreview(null);
         setMeasurePoints([]);
         setMeasureLive(null);
         setVcb('');
@@ -2840,8 +2908,8 @@ export default function FloorPlanWorkspace({
       );
     }
     measureReadout = `L ${formatMeasure(len / drawScale)}`;
-  } else if (rubber?.kind === 'line') {
-    measureReadout = `L ${formatMeasure(Math.hypot(rubber.current.x - rubber.start.x, rubber.current.y - rubber.start.y) / drawScale)}`;
+  } else if (lineStart && linePreview) {
+    measureReadout = `L ${formatMeasure(Math.hypot(linePreview.x - lineStart.x, linePreview.y - lineStart.y) / drawScale)}`;
   } else if (selected?.type === 'mountEdge' && selected.a && selected.b) {
     measureReadout = `L ${formatMeasure(Math.hypot(selected.b.x - selected.a.x, selected.b.y - selected.a.y) / drawScale)}`;
   } else if (cursor && blankMode) {
@@ -3342,18 +3410,20 @@ export default function FloorPlanWorkspace({
                     )}
                   </g>
                 )}
+                {lineStart && linePreview && (
+                  <line
+                    x1={lineStart.x}
+                    y1={lineStart.y}
+                    x2={linePreview.x}
+                    y2={linePreview.y}
+                    stroke={PLAN_INK}
+                    strokeWidth={2}
+                    strokeDasharray="6 4"
+                  />
+                )}
                 {rubber && (
-                  rubber.kind === 'line' || rubber.kind === 'mountEdge'
-                    ? (
-                      <line
-                        x1={rubber.start.x}
-                        y1={rubber.start.y}
-                        x2={rubber.current.x}
-                        y2={rubber.current.y}
-                        stroke={rubber.kind === 'line' ? PLAN_INK : '#ef6c00'}
-                        strokeWidth={rubber.kind === 'line' ? 2 : 3}
-                      />
-                    )
+                  rubber.kind === 'mountEdge'
+                    ? <line x1={rubber.start.x} y1={rubber.start.y} x2={rubber.current.x} y2={rubber.current.y} stroke="#ef6c00" strokeWidth={3} />
                     : <rect x={Math.min(rubber.start.x, rubber.current.x)} y={Math.min(rubber.start.y, rubber.current.y)} width={Math.abs(rubber.current.x - rubber.start.x)} height={Math.abs(rubber.current.y - rubber.start.y)} fill="rgba(120,144,156,0.2)" stroke="#546e7a" />
                 )}
                 {previewPost && previewMount && (
@@ -3498,7 +3568,7 @@ export default function FloorPlanWorkspace({
                     commitVcb();
                   }
                 }}
-                placeholder={tool === 'rect' ? '42,10' : tool === 'rotate' ? '90' : tool === 'measure' ? 'length' : '*12'}
+                placeholder={tool === 'line' ? '4"' : tool === 'rect' ? '42,10' : tool === 'rotate' ? '90' : tool === 'measure' ? 'length' : '*12'}
                 aria-label="Measurements"
                 sx={{
                   border: '1px solid',
