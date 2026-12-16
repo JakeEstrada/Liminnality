@@ -233,6 +233,42 @@ function railStroke(
   return out;
 }
 
+function selectionRect(a: Point, b: Point) {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
+}
+
+function idsInRect(list: PlanObject[], a: Point, b: Point, scale: number | null) {
+  const box = selectionRect(a, b);
+  const ids: string[] = [];
+  list.forEach((obj) => {
+    if (obj.type === 'post') {
+      const half = displayHalf(obj, scale);
+      const x = (obj.x || 0) - half;
+      const y = (obj.y || 0) - half;
+      const hit = x < box.x + box.w && x + half * 2 > box.x && y < box.y + box.h && y + half * 2 > box.y;
+      if (hit) ids.push(obj.id);
+      return;
+    }
+    const points = obj.points || [];
+    if (points.some((point) => point.x >= box.x && point.x <= box.x + box.w && point.y >= box.y && point.y <= box.y + box.h)) {
+      ids.push(obj.id);
+      return;
+    }
+    if ((obj.type === 'fitting' || obj.type === 'flight') && obj.x != null && obj.y != null
+      && obj.x >= box.x && obj.x <= box.x + box.w && obj.y >= box.y && obj.y <= box.y + box.h) {
+      ids.push(obj.id);
+      return;
+    }
+    if (obj.type === 'mountEdge' && obj.a && obj.b) {
+      const inside = [obj.a, obj.b].some((point) => point.x >= box.x && point.x <= box.x + box.w && point.y >= box.y && point.y <= box.y + box.h);
+      if (inside) ids.push(obj.id);
+    }
+  });
+  return ids;
+}
+
 function displayHalf(post: PlanObject, scale: number | null) {
   const side = Number(post.footprint?.w);
   if (scale && side > 0) return (side / 2) * scale;
@@ -341,7 +377,8 @@ export default function FloorPlanWorkspace({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingIds, setEditingIds] = useState<string[]>([]);
+  const [marquee, setMarquee] = useState<{ start: Point; current: Point } | null>(null);
   const [selectedPoint, setSelectedPoint] = useState<number | null>(null);
   const [highlight, setHighlight] = useState<string[]>([]);
   const [cursor, setCursor] = useState<Point | null>(null);
@@ -778,8 +815,9 @@ export default function FloorPlanWorkspace({
   }
 
   function removeSelected() {
-    if (selectedPoint != null && selectedId) {
-      const rail = objectsRef.current.find((obj) => obj.id === selectedId && obj.type === 'rail');
+    const ids = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+    if (selectedPoint != null && ids.length === 1) {
+      const rail = objectsRef.current.find((obj) => obj.id === ids[0] && obj.type === 'rail');
       if (rail?.points && rail.points.length > 2) {
         const points = rail.points.filter((_, index) => index !== selectedPoint);
         const dropAt = selectedPoint === 0 ? 0 : selectedPoint - 1;
@@ -791,11 +829,15 @@ export default function FloorPlanWorkspace({
       }
       return;
     }
-    if (!selectedId) return;
-    const next = omitObject(objectsRef.current, selectedId)
-      .filter((obj) => !(obj.type === 'fitting' && obj.railId === selectedId));
+    if (!ids.length) return;
+    let next = objectsRef.current;
+    ids.forEach((id) => {
+      next = omitObject(next, id).filter((obj) => !(obj.type === 'fitting' && obj.railId === id));
+    });
     mutate(next);
     setSelectedId(null);
+    setHighlight([]);
+    setSelectedPoint(null);
   }
 
   function hitPad(pixels = 18) {
@@ -888,18 +930,21 @@ export default function FloorPlanWorkspace({
     event.preventDefault();
     if (!svgRef.current) return;
     const hit = hitTest(planPoint(event, svgRef.current));
-    if (!hit || hit.type !== 'post') {
-      setEditingId(null);
-      return;
+    if (!hit || hit.type !== 'post') return;
+    const chosen = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+    const posts = chosen.includes(hit.id)
+      ? objectsRef.current.filter((obj) => obj.type === 'post' && chosen.includes(obj.id))
+      : objectsRef.current.filter((obj) => obj.id === hit.id);
+    if (!chosen.includes(hit.id)) {
+      setSelectedId(hit.id);
+      setHighlight([hit.id]);
     }
-    setSelectedId(hit.id);
-    setHighlight([hit.id]);
-    setEditingId(hit.id);
+    setEditingIds(posts.map((post) => post.id));
   }
 
   function onPointerDown(event: React.PointerEvent<SVGSVGElement>) {
     if (!svgRef.current || event.button === 2) return;
-    setEditingId(null);
+    setEditingIds([]);
     event.currentTarget.focus();
     const pt = planPoint(event, svgRef.current);
     if (event.button === 1 || tool === 'pan') {
@@ -956,20 +1001,29 @@ export default function FloorPlanWorkspace({
     }
     if (tool === 'select' || tool === 'newel') {
       const hit = hitTest(pt);
-      if (tool === 'newel' && hit?.type !== 'post') return;
-      if (hit) {
+      if (tool === 'newel') {
+        if (hit?.type !== 'post') return;
         setSelectedId(hit.id);
         setHighlight([hit.id]);
-        setSelectedPoint(hit && 'pointIndex' in hit ? hit.pointIndex ?? null : null);
-        if (tool === 'newel') ignoreClick.current = true;
+        setSelectedPoint(null);
+        ignoreClick.current = true;
         return;
       }
-      setSelectedId(null);
-      setHighlight([]);
-      setSelectedPoint(null);
-      if (tool === 'newel') return;
+      if (event.ctrlKey || event.metaKey) {
+        dragRef.current = {
+          kind: 'pending-pan',
+          last: { x: event.clientX, y: event.clientY },
+          planLast: pt,
+          originX: event.clientX,
+          originY: event.clientY,
+          moved: false,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
       dragRef.current = {
-        kind: 'pending-pan',
+        kind: 'pending-select',
+        id: hit?.id,
         last: { x: event.clientX, y: event.clientY },
         planLast: pt,
         originX: event.clientX,
@@ -1015,7 +1069,17 @@ export default function FloorPlanWorkspace({
       } else if (drag.kind === 'pending-pan') {
         drag.kind = 'pan';
         drag.last = { x: clientX, y: clientY };
+      } else if (drag.kind === 'pending-select') {
+        drag.kind = 'select';
       }
+    }
+    if (drag.kind === 'select' && drag.planLast) {
+      const ids = idsInRect(objectsRef.current, drag.planLast, pt, scale);
+      setMarquee({ start: drag.planLast, current: pt });
+      setHighlight(ids);
+      setSelectedId(ids[0] || null);
+      setSelectedPoint(null);
+      return;
     }
     if (drag.kind === 'pan') {
       const svg = svgRef.current;
@@ -1076,6 +1140,20 @@ export default function FloorPlanWorkspace({
     if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point')) {
       setSheetObjects(objectsRef.current);
       markEdit();
+    }
+    if (drag?.kind === 'select') {
+      setMarquee(null);
+      ignoreClick.current = true;
+    } else if (drag?.kind === 'pending-select') {
+      if (drag.id) {
+        setSelectedId(drag.id);
+        setHighlight([drag.id]);
+      } else {
+        setSelectedId(null);
+        setHighlight([]);
+      }
+      setSelectedPoint(null);
+      ignoreClick.current = true;
     }
     if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'erase')) ignoreClick.current = true;
     const pt = svgRef.current ? planPoint(event, svgRef.current) : null;
@@ -1315,6 +1393,10 @@ export default function FloorPlanWorkspace({
     mutate(objects.map((obj) => (obj.id === selectedId ? { ...obj, ...patch } : obj)));
   }
 
+  function updatePost(id: string, patch: Partial<PlanObject>) {
+    mutate(objectsRef.current.map((obj) => (obj.id === id ? { ...obj, ...patch } : obj)));
+  }
+
   function printSheet() {
     const scopeLabel = scope === 'job' ? 'Whole job' : (name || 'Plan');
     const lineRows = sheet.lines.map((line) => `
@@ -1357,7 +1439,9 @@ export default function FloorPlanWorkspace({
   }
 
   const selected = objects.find((obj) => obj.id === selectedId) || null;
-  const editingPost = objects.find((obj) => obj.id === editingId && obj.type === 'post') || null;
+  const editingPosts = objects
+    .filter((obj) => obj.type === 'post' && editingIds.includes(obj.id))
+    .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   const previewPost = cursor && tool === 'newel' && selected?.type !== 'post'
     ? {
       id: 'preview',
@@ -1495,11 +1579,11 @@ export default function FloorPlanWorkspace({
                 bgcolor: background ? '#111' : '#fafafa',
               }}
             >
-              {editingPost && (
+              {editingPosts.length > 0 && (
                 <PostComposition
-                  post={editingPost}
-                  onChange={updateSelected}
-                  onClose={() => setEditingId(null)}
+                  posts={editingPosts}
+                  onChange={updatePost}
+                  onClose={() => setEditingIds([])}
                 />
               )}
               <Typography
@@ -1683,6 +1767,19 @@ export default function FloorPlanWorkspace({
                     stroke="#455a64"
                     strokeDasharray="4 3"
                     strokeWidth={2}
+                  />
+                )}
+                {marquee && (
+                  <rect
+                    x={Math.min(marquee.start.x, marquee.current.x)}
+                    y={Math.min(marquee.start.y, marquee.current.y)}
+                    width={Math.abs(marquee.current.x - marquee.start.x)}
+                    height={Math.abs(marquee.current.y - marquee.start.y)}
+                    fill="rgba(25,118,210,0.12)"
+                    stroke="#1976d2"
+                    strokeDasharray="5 3"
+                    strokeWidth={Math.max(1, view.w / 700)}
+                    style={{ pointerEvents: 'none' }}
                   />
                 )}
                 {rubber && (
@@ -1976,17 +2073,19 @@ function hardwareTotals(objects: PlanObject[]) {
   return ordered;
 }
 
-function PostComposition({
+function PostFields({
   post,
+  autoFocus,
   onChange,
-  onClose,
 }: {
   post: PlanObject;
+  autoFocus?: boolean;
   onChange: (patch: Partial<PlanObject>) => void;
-  onClose: () => void;
 }) {
   const [postId, setPostId] = useState(post.id);
-  const [rows, setRows] = useState<Array<{ code: string; qty: number }>>(() => post.hardware?.length ? post.hardware.map((line) => ({ code: line.code, qty: line.qty })) : []);
+  const [rows, setRows] = useState<Array<{ code: string; qty: number }>>(() => (
+    post.hardware?.length ? post.hardware.map((line) => ({ code: line.code, qty: line.qty })) : []
+  ));
   if (post.id !== postId) {
     setPostId(post.id);
     setRows(post.hardware?.length ? post.hardware.map((line) => ({ code: line.code, qty: line.qty })) : []);
@@ -1996,56 +2095,75 @@ function PostComposition({
     onChange({ hardware: next.filter((line) => line.code && line.qty > 0) });
   }
   return (
-    <Dialog open onClose={onClose} maxWidth="xs" fullWidth>
-      <DialogTitle>{post.name || 'Post'}</DialogTitle>
+    <Box sx={{ mb: 2.5 }}>
+      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>{post.name || 'Post'}</Typography>
+      <TextField
+        autoFocus={autoFocus}
+        size="small"
+        label="Post type"
+        placeholder="SC-9"
+        value={post.model || ''}
+        onChange={(event) => onChange({ model: event.target.value.slice(0, 80) })}
+        fullWidth
+        sx={{ mt: 1 }}
+      />
+      <Typography variant="subtitle2" sx={{ mt: 1.5, mb: 1 }}>Hardware</Typography>
+      <Box sx={{ border: '1px solid #111' }}>
+        {rows.map((row, index) => (
+          <Box key={`${post.id}-${index}`} sx={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid #111', minHeight: 40 }}>
+            <TextField
+              select
+              size="small"
+              value={row.qty}
+              onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, qty: Number(event.target.value) } : item)))}
+              variant="standard"
+              sx={{ width: 56, px: 1 }}
+            >
+              {Array.from({ length: 20 }, (_, count) => (
+                <MenuItem key={count + 1} value={count + 1}>{count + 1}</MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              select
+              size="small"
+              value={row.code}
+              onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, code: event.target.value } : item)))}
+              variant="standard"
+              sx={{ flex: 1, px: 1 }}
+              SelectProps={{ renderValue: (value) => (value ? String(value) : 'Key') }}
+            >
+              <MenuItem value="">Key</MenuItem>
+              {HARDWARE_KEYS.map((item) => (
+                <MenuItem key={item.code} value={item.code}>{item.code} · {item.description}</MenuItem>
+              ))}
+            </TextField>
+            <Button size="small" onClick={() => commit(rows.filter((_, itemIndex) => itemIndex !== index))} sx={{ minWidth: 32 }}>×</Button>
+          </Box>
+        ))}
+        <Button fullWidth onClick={() => commit([...rows, { code: '', qty: 1 }])} sx={{ borderRadius: 0, justifyContent: 'flex-start', px: 1.5 }}>
+          +
+        </Button>
+      </Box>
+    </Box>
+  );
+}
+
+function PostComposition({
+  posts,
+  onChange,
+  onClose,
+}: {
+  posts: PlanObject[];
+  onChange: (id: string, patch: Partial<PlanObject>) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{posts.length > 1 ? 'Posts' : (posts[0]?.name || 'Post')}</DialogTitle>
       <DialogContent>
-        <TextField
-          autoFocus
-          size="small"
-          label="Post type"
-          placeholder="SC-9"
-          value={post.model || ''}
-          onChange={(event) => onChange({ model: event.target.value.slice(0, 80) })}
-          fullWidth
-          sx={{ mt: 1 }}
-        />
-        <Typography variant="subtitle2" sx={{ mt: 2, mb: 1 }}>Hardware</Typography>
-        <Box sx={{ border: '1px solid #111' }}>
-          {rows.map((row, index) => (
-            <Box key={`${post.id}-${index}`} sx={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid #111', minHeight: 40 }}>
-              <TextField
-                select
-                size="small"
-                value={row.qty}
-                onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, qty: Number(event.target.value) } : item)))}
-                variant="standard"
-                sx={{ width: 56, px: 1 }}
-              >
-                {Array.from({ length: 20 }, (_, count) => (
-                  <MenuItem key={count + 1} value={count + 1}>{count + 1}</MenuItem>
-                ))}
-              </TextField>
-              <TextField
-                select
-                size="small"
-                value={row.code}
-                onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, code: event.target.value } : item)))}
-                variant="standard"
-                sx={{ flex: 1, px: 1 }}
-                SelectProps={{ renderValue: (value) => (value ? String(value) : 'Key') }}
-              >
-                <MenuItem value="">Key</MenuItem>
-                {HARDWARE_KEYS.map((item) => (
-                  <MenuItem key={item.code} value={item.code}>{item.code} · {item.description}</MenuItem>
-                ))}
-              </TextField>
-              <Button size="small" onClick={() => commit(rows.filter((_, itemIndex) => itemIndex !== index))} sx={{ minWidth: 32 }}>×</Button>
-            </Box>
-          ))}
-          <Button fullWidth onClick={() => commit([...rows, { code: '', qty: 1 }])} sx={{ borderRadius: 0, justifyContent: 'flex-start', px: 1.5 }}>
-            +
-          </Button>
-        </Box>
+        {posts.map((post, index) => (
+          <PostFields key={post.id} post={post} autoFocus={index === 0} onChange={(patch) => onChange(post.id, patch)} />
+        ))}
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>Done</Button>
