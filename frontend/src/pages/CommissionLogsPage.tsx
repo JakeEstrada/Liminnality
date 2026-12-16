@@ -79,8 +79,11 @@ const DEFAULT_COMMISSION_RATE_KEY = 'financeHubCommissionDefaultRate';
 const COMMISSION_INHERITED_RATES_KEY = 'financeHubCommissionInheritedRates';
 const COMMISSION_OVERVIEW_JOB_ORDER_KEY = 'financeHubCommissionOverviewJobOrder';
 const COMMISSION_SHOW_ZERO_RATE_KEY = 'financeHubCommissionShowZeroRate';
+const COMMISSION_OVER_25K_KEY = 'financeHubCommissionOver25k';
 const COMMISSION_PAGE_TAB_KEY = 'financeHubCommissionPageTab';
 const DEFAULT_COMMISSION_RATE = 13;
+/** Job-total filter threshold for the Over $25k checkbox. */
+const JOB_TOTAL_OVER_25K = 25_000;
 
 type CommissionPageTab = 'jobs' | 'recent' | 'checks';
 
@@ -250,6 +253,19 @@ function readShowZeroCommissionJobs(): boolean {
   }
 }
 
+function readOver25kFilter(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(COMMISSION_OVER_25K_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function isJobTotalOver25k(row: { jobTotal?: number }): boolean {
+  return roundMoney(Number(row.jobTotal) || 0) >= JOB_TOTAL_OVER_25K;
+}
+
 function readCommissionPageTab(): CommissionPageTab {
   if (typeof window === 'undefined') return 'checks';
   try {
@@ -287,6 +303,7 @@ interface CommissionCheckEntry {
   jobId: string;
   customerName: string;
   jobLabel: string;
+  jobTotal: number;
   paymentLabel: string;
   depositedAmount: number;
   amount: number;
@@ -303,6 +320,7 @@ interface SalesmanPaidEntry {
   jobId: string;
   customerName: string;
   jobLabel: string;
+  jobTotal: number;
   paymentLabel: string;
   customerPaidAmount: number | null;
   amount: number;
@@ -394,6 +412,7 @@ function buildSalesmanPaidEntries(rows: CommissionTableRow[]): SalesmanPaidEntry
         jobId: row.jobId,
         customerName: row.customerName,
         jobLabel: row.jobLabel,
+        jobTotal: row.jobTotal,
         paymentLabel: payment.label,
         customerPaidAmount:
           payment.scheduledAmount > 0 ? roundMoney(payment.scheduledAmount) : null,
@@ -413,6 +432,7 @@ function buildSalesmanPaidEntries(rows: CommissionTableRow[]): SalesmanPaidEntry
         jobId: row.jobId,
         customerName: row.customerName,
         jobLabel: row.jobLabel,
+        jobTotal: row.jobTotal,
         paymentLabel: adjustment.label,
         customerPaidAmount: null,
         amount: roundMoney(adjustment.amount),
@@ -448,6 +468,7 @@ function matchesSalesmanPaidSearch(entry: SalesmanPaidEntry, rawQuery: string): 
     ...moneySearchTokens(entry.amount),
     ...moneySearchTokens(entry.customerPaidAmount),
     ...moneySearchTokens(entry.balance),
+    ...moneySearchTokens(entry.jobTotal),
   ];
 
   const haystack = haystackParts
@@ -482,6 +503,7 @@ function buildCheckEntries(rows: CommissionTableRow[]): CommissionCheckEntry[] {
         jobId: row.jobId,
         customerName: row.customerName,
         jobLabel: row.jobLabel,
+        jobTotal: row.jobTotal,
         paymentLabel: payment.label,
         depositedAmount: roundMoney(Number(payment.depositedAmount) || 0),
         amount: roundMoney(amount),
@@ -507,6 +529,7 @@ function buildCheckEntries(rows: CommissionTableRow[]): CommissionCheckEntry[] {
         jobId: row.jobId,
         customerName: row.customerName,
         jobLabel: row.jobLabel,
+        jobTotal: row.jobTotal,
         paymentLabel: adjustment.label,
         depositedAmount: 0,
         amount: roundMoney(amount),
@@ -546,6 +569,7 @@ function matchesCheckSearch(entry: CommissionCheckEntry, rawQuery: string): bool
     formatCheckDisplayDate(entry.customerPaidDate),
     ...moneySearchTokens(entry.amount),
     ...moneySearchTokens(entry.depositedAmount),
+    ...moneySearchTokens(entry.jobTotal),
     entry.salesmanPaid ? 'salesman paid' : 'unpaid',
   ];
 
@@ -587,7 +611,7 @@ function RecentSalesmanPaidTable({ entries, onOpenJob, onOpenJobDetail }: Recent
   const theme = useTheme();
 
   return (
-    <Table stickyHeader size="small" sx={{ minWidth: 860 }}>
+    <Table stickyHeader size="small" sx={{ minWidth: 960 }}>
       <TableHead>
         <TableRow>
           <TableCell sx={{ fontWeight: 700, minWidth: 120, bgcolor: 'background.paper' }}>
@@ -598,6 +622,9 @@ function RecentSalesmanPaidTable({ entries, onOpenJob, onOpenJobDetail }: Recent
           </TableCell>
           <TableCell sx={{ fontWeight: 700, minWidth: 160, bgcolor: 'background.paper' }}>
             Job
+          </TableCell>
+          <TableCell sx={{ fontWeight: 700, minWidth: 100, bgcolor: 'background.paper' }} align="right">
+            Job Total
           </TableCell>
           <TableCell sx={{ fontWeight: 700, minWidth: 120, bgcolor: 'background.paper' }}>
             Payment
@@ -651,6 +678,9 @@ function RecentSalesmanPaidTable({ entries, onOpenJob, onOpenJobDetail }: Recent
                   {entry.customerName}
                 </Typography>
               ) : null}
+            </TableCell>
+            <TableCell align="right" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
+              {formatMoney(entry.jobTotal)}
             </TableCell>
             <TableCell>{entry.paymentLabel}</TableCell>
             <TableCell align="right" sx={{ fontWeight: 600 }}>
@@ -832,6 +862,11 @@ function CommissionChecksTable({
                             </TableCell>
                             {!isMobile && <TableCell sx={{ fontWeight: 600 }}>Customer</TableCell>}
                             <TableCell sx={{ fontWeight: 600 }}>Job</TableCell>
+                            {!isMobile && (
+                              <TableCell sx={{ fontWeight: 600 }} align="right">
+                                Job Total
+                              </TableCell>
+                            )}
                             <TableCell sx={{ fontWeight: 600 }}>Payment</TableCell>
                             <TableCell sx={{ fontWeight: 600 }} align="right">
                               Deposited
@@ -862,6 +897,11 @@ function CommissionChecksTable({
                               <TableCell sx={{ fontWeight: isMobile ? 600 : undefined }}>
                                 {entry.jobLabel || (isMobile && entry.customerName) || 'Untitled'}
                               </TableCell>
+                              {!isMobile && (
+                                <TableCell align="right" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                  {formatMoney(entry.jobTotal)}
+                                </TableCell>
+                              )}
                               <TableCell>{entry.paymentLabel}</TableCell>
                               <TableCell align="right" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
                                 {entry.depositedAmount > 0 ? (
@@ -3217,6 +3257,7 @@ function CommissionLogsPage() {
   );
   const [overviewJobOrder, setOverviewJobOrder] = useState<string[]>(() => readOverviewJobOrder());
   const [showZeroCommissionJobs, setShowZeroCommissionJobs] = useState(() => readShowZeroCommissionJobs());
+  const [over25kOnly, setOver25kOnly] = useState(() => readOver25kFilter());
   const [pageTab, setPageTab] = useState<CommissionPageTab>(() => readCommissionPageTab());
   const [paymentModalJobId, setPaymentModalJobId] = useState<string | null>(null);
   const [paymentModalDraft, setPaymentModalDraft] = useState<CommissionLogLocalRow | null>(null);
@@ -3483,17 +3524,28 @@ function CommissionLogsPage() {
   );
 
   const filteredJobRows = useMemo(() => {
-    const searched = overviewTableRows.filter((row) => matchesCommissionSearch(row, searchQuery));
-    if (showZeroCommissionJobs) return searched;
-    return searched.filter((row) => !isZeroCommissionJob(row));
-  }, [overviewTableRows, searchQuery, showZeroCommissionJobs]);
+    let searched = overviewTableRows.filter((row) => matchesCommissionSearch(row, searchQuery));
+    if (!showZeroCommissionJobs) {
+      searched = searched.filter((row) => !isZeroCommissionJob(row));
+    }
+    if (over25kOnly) {
+      searched = searched.filter((row) => isJobTotalOver25k(row));
+    }
+    return searched;
+  }, [overviewTableRows, searchQuery, showZeroCommissionJobs, over25kOnly]);
 
   const visibleTableRows = filteredJobRows;
 
   const checkSourceRows = useMemo(() => {
-    if (showZeroCommissionJobs) return commissionTableRows;
-    return commissionTableRows.filter((row) => !isZeroCommissionJob(row));
-  }, [commissionTableRows, showZeroCommissionJobs]);
+    let rows = commissionTableRows;
+    if (!showZeroCommissionJobs) {
+      rows = rows.filter((row) => !isZeroCommissionJob(row));
+    }
+    if (over25kOnly) {
+      rows = rows.filter((row) => isJobTotalOver25k(row));
+    }
+    return rows;
+  }, [commissionTableRows, showZeroCommissionJobs, over25kOnly]);
 
   const checkEntries = useMemo(
     () => buildCheckEntries(checkSourceRows),
@@ -3597,6 +3649,11 @@ function CommissionLogsPage() {
     if (typeof window === 'undefined') return;
     window.localStorage.setItem(COMMISSION_SHOW_ZERO_RATE_KEY, String(showZeroCommissionJobs));
   }, [showZeroCommissionJobs]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(COMMISSION_OVER_25K_KEY, String(over25kOnly));
+  }, [over25kOnly]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -3830,46 +3887,70 @@ function CommissionLogsPage() {
             <Tab value="recent" label="Recent paid" />
           </Tabs>
 
-          <TextField
-            size="small"
-            fullWidth
-            label={
-              pageTab === 'recent'
-                ? 'Search recent paid'
-                : pageTab === 'checks'
-                  ? 'Search checks / cash'
-                  : 'Search commission logs'
-            }
-            placeholder={
-              pageTab === 'recent'
-                ? 'Job, customer, payment, date, amount, balance, check #...'
-                : pageTab === 'checks'
-                  ? 'Customer, job, check #, cash, date, amount...'
-                  : 'Customer, address, job, amount, payment, check #...'
-            }
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            sx={{ mb: 2, maxWidth: 420 }}
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start">
-                  <SearchIcon fontSize="small" color="action" />
-                </InputAdornment>
-              ),
-              endAdornment: searchQuery ? (
-                <InputAdornment position="end">
-                  <IconButton
-                    size="small"
-                    onClick={() => setSearchQuery('')}
-                    aria-label="Clear search"
-                    edge="end"
-                  >
-                    <CloseIcon fontSize="small" />
-                  </IconButton>
-                </InputAdornment>
-              ) : undefined,
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 2,
+              mb: 2,
+              flexWrap: 'wrap',
             }}
-          />
+          >
+            <TextField
+              size="small"
+              fullWidth
+              label={
+                pageTab === 'recent'
+                  ? 'Search recent paid'
+                  : pageTab === 'checks'
+                    ? 'Search checks / cash'
+                    : 'Search commission logs'
+              }
+              placeholder={
+                pageTab === 'recent'
+                  ? 'Job, customer, payment, date, amount, balance, check #...'
+                  : pageTab === 'checks'
+                    ? 'Customer, job, check #, cash, date, amount...'
+                    : 'Customer, address, job, amount, payment, check #...'
+              }
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              sx={{ maxWidth: 420, flex: '1 1 240px' }}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" color="action" />
+                  </InputAdornment>
+                ),
+                endAdornment: searchQuery ? (
+                  <InputAdornment position="end">
+                    <IconButton
+                      size="small"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      edge="end"
+                    >
+                      <CloseIcon fontSize="small" />
+                    </IconButton>
+                  </InputAdornment>
+                ) : undefined,
+              }}
+            />
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  checked={over25kOnly}
+                  onChange={(e) => setOver25kOnly(e.target.checked)}
+                />
+              }
+              label={
+                <Typography variant="body2" color="text.secondary">
+                  Over $25k
+                </Typography>
+              }
+            />
+          </Box>
 
           {loadingCommissionLogs ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
@@ -3882,7 +3963,11 @@ function CommissionLogsPage() {
           ) : pageTab === 'jobs' ? (
             visibleTableRows.length === 0 ? (
             <Typography variant="body2" color="text.secondary">
-              No jobs match &ldquo;{searchQuery.trim()}&rdquo;. Try a different search or clear the filter.
+              {searchQuery.trim()
+                ? `No jobs match “${searchQuery.trim()}”. Try a different search or clear the filter.`
+                : over25kOnly
+                  ? 'No jobs over $25k match the current filters.'
+                  : 'No jobs match the current filters.'}
             </Typography>
           ) : (
             <Box
