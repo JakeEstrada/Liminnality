@@ -2040,7 +2040,7 @@ export default function FloorPlanWorkspace({
                         key={obj.id}
                         points={railStroke(obj.points, obj.segments).map((point) => `${point.x},${point.y}`).join(' ')}
                         fill="none"
-                        stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : '#4a148c'}
+                        stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : '#111'}
                         strokeWidth={picked || eraseHover ? thickness + 2 : thickness}
                         strokeLinecap="butt"
                         strokeLinejoin="miter"
@@ -2049,7 +2049,6 @@ export default function FloorPlanWorkspace({
                   }
                   if (obj.type === 'post') {
                     const half = displayHalf(obj, scale);
-                    const fill = obj.kind === 'waterfall' ? 'rgba(0,137,123,0.35)' : 'rgba(25,118,210,0.35)';
                     return (
                       <g key={obj.id}>
                         <rect
@@ -2057,11 +2056,11 @@ export default function FloorPlanWorkspace({
                           y={(obj.y || 0) - half}
                           width={half * 2}
                           height={half * 2}
-                          fill={picked ? 'rgba(255,224,130,0.55)' : fill}
-                          stroke={picked ? '#ffe082' : '#0d47a1'}
+                          fill={picked ? 'rgba(255,224,130,0.55)' : '#111'}
+                          stroke={picked ? '#ffe082' : '#111'}
                           strokeWidth={picked ? 3 : 1.25}
                         />
-                        <circle cx={obj.x || 0} cy={obj.y || 0} r={Math.max(1.5, half * 0.22)} fill="#0d47a1" style={{ pointerEvents: 'none' }} />
+                        <circle cx={obj.x || 0} cy={obj.y || 0} r={Math.max(1.5, half * 0.22)} fill={picked ? '#111' : '#fff'} style={{ pointerEvents: 'none' }} />
                         {hoverId === obj.id && (
                           <text
                             x={obj.x || 0}
@@ -2094,7 +2093,7 @@ export default function FloorPlanWorkspace({
                     y1={railDraft.points[0].y}
                     x2={railDraft.preview.x}
                     y2={railDraft.preview.y}
-                    stroke="#4a148c"
+                    stroke="#111"
                     strokeWidth={railThickness([railDraft.points[0].snap, railDraft.preview.snap])}
                     strokeLinecap="butt"
                   />
@@ -2106,19 +2105,19 @@ export default function FloorPlanWorkspace({
                       railDraft.segments,
                     ).map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
-                    stroke="#7b1fa2"
+                    stroke="#111"
                     strokeWidth={3}
                     strokeDasharray="6 4"
                   />
                 )}
                 {curveStep?.phase === 'around' && cursor && (
-                  <line x1={curveStep.start.x} y1={curveStep.start.y} x2={cursor.x} y2={cursor.y} stroke="#7b1fa2" strokeDasharray="4 3" strokeWidth={2} />
+                  <line x1={curveStep.start.x} y1={curveStep.start.y} x2={cursor.x} y2={cursor.y} stroke="#111" strokeDasharray="4 3" strokeWidth={2} />
                 )}
                 {curveStep?.phase === 'end' && cursor && (
                   <polyline
                     points={arcPoints(curveStep.start, curveStep.around, cursor).map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
-                    stroke="#7b1fa2"
+                    stroke="#111"
                     strokeWidth={3}
                     strokeDasharray="6 4"
                   />
@@ -2190,10 +2189,10 @@ export default function FloorPlanWorkspace({
                       y={previewPost.y - displayHalf(previewPost, scale)}
                       width={displayHalf(previewPost, scale) * 2}
                       height={displayHalf(previewPost, scale) * 2}
-                      fill="rgba(25,118,210,0.2)"
-                      stroke="#1976d2"
+                      fill="#111"
+                      stroke="#111"
                     />
-                    <circle cx={previewPost.x} cy={previewPost.y} r={Math.max(1.5, displayHalf(previewPost, scale) * 0.22)} fill="#0d47a1" />
+                    <circle cx={previewPost.x} cy={previewPost.y} r={Math.max(1.5, displayHalf(previewPost, scale) * 0.22)} fill="#fff" />
                   </g>
                 )}
                 {calPoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={5} fill="#c62828" />)}
