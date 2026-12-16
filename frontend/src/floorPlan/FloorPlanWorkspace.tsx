@@ -60,6 +60,7 @@ type Point = { x: number; y: number };
 type Tool =
   | 'select'
   | 'move'
+  | 'scale'
   | 'pan'
   | 'erase'
   | 'wall'
@@ -114,6 +115,7 @@ type CurveStep =
 const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
   { id: 'select', label: 'Select', key: 'Space' },
   { id: 'move', label: 'Move', key: 'M' },
+  { id: 'scale', label: 'Scale', key: 'S' },
   { id: 'erase', label: 'Eraser', key: 'E' },
   { id: 'rail', label: 'Line', key: 'L' },
   { id: 'newel', label: 'Post', key: 'R' },
@@ -133,6 +135,7 @@ const TOOL_KEYS: Record<string, Tool> = {
   r: 'newel',
   c: 'curve',
   m: 'move',
+  s: 'scale',
   h: 'pan',
 };
 
@@ -271,8 +274,9 @@ function idsInRect(list: PlanObject[], a: Point, b: Point, scale: number | null)
   return ids;
 }
 
-function alignPosts(list: PlanObject[], x: number, y: number, threshold: number, pad: number, ignoreId?: string) {
-  const others = list.filter((obj) => obj.type === 'post' && obj.id !== ignoreId);
+function alignPosts(list: PlanObject[], x: number, y: number, threshold: number, pad: number, ignoreId?: string | string[]) {
+  const skip = new Set(Array.isArray(ignoreId) ? ignoreId : ignoreId ? [ignoreId] : []);
+  const others = list.filter((obj) => obj.type === 'post' && !skip.has(obj.id));
   let nextX = x;
   let nextY = y;
   let bestX = threshold + 0.001;
@@ -320,9 +324,128 @@ function postEdgePoint(post: PlanObject, half: number, toward: Point) {
 }
 
 function displayHalf(post: PlanObject, scale: number | null) {
+  const visual = Number(post.visualScale) > 0 ? Number(post.visualScale) : 1;
   const side = Number(post.footprint?.w);
-  if (scale && side > 0) return (side / 2) * scale;
-  return 11;
+  if (scale && side > 0) return (side / 2) * scale * visual;
+  return 11 * visual;
+}
+
+function selectionCenter(list: PlanObject[], ids: string[]) {
+  const wanted = new Set(ids);
+  const points: Point[] = [];
+  list.forEach((obj) => {
+    if (!wanted.has(obj.id)) return;
+    if (obj.x != null || obj.y != null) points.push({ x: obj.x || 0, y: obj.y || 0 });
+    (obj.points || []).forEach((point) => points.push({ x: point.x, y: point.y }));
+  });
+  if (!points.length) return { x: 0, y: 0 };
+  return {
+    x: points.reduce((sum, point) => sum + point.x, 0) / points.length,
+    y: points.reduce((sum, point) => sum + point.y, 0) / points.length,
+  };
+}
+
+function shiftSelection(objects: PlanObject[], ids: string[], dx: number, dy: number) {
+  const moving = new Set(ids);
+  const next = objects.map((obj) => {
+    if (!moving.has(obj.id)) return obj;
+    if (obj.points) {
+      return { ...obj, points: obj.points.map((point) => ({ ...point, x: point.x + dx, y: point.y + dy })) };
+    }
+    if (obj.type === 'mountEdge' && obj.a && obj.b) {
+      return {
+        ...obj,
+        a: { x: obj.a.x + dx, y: obj.a.y + dy },
+        b: { x: obj.b.x + dx, y: obj.b.y + dy },
+      };
+    }
+    return { ...obj, x: (obj.x || 0) + dx, y: (obj.y || 0) + dy };
+  });
+  return next.map((obj) => {
+    if (obj.type !== 'rail' || moving.has(obj.id) || !obj.points) return obj;
+    return {
+      ...obj,
+      points: obj.points.map((point) => (
+        point.snap?.kind === 'post' && point.snap.targetId && moving.has(point.snap.targetId)
+          ? { ...point, x: point.x + dx, y: point.y + dy }
+          : point
+      )),
+    };
+  });
+}
+
+function duplicateIds(objects: PlanObject[], ids: string[]) {
+  const idMap = new Map<string, string>();
+  ids.forEach((id) => idMap.set(id, uid()));
+  let pool = objects.slice();
+  const clones = objects.filter((obj) => idMap.has(obj.id)).map((obj) => {
+    const clone: PlanObject = {
+      ...obj,
+      id: idMap.get(obj.id) || uid(),
+      hardware: obj.hardware?.map((line) => ({ ...line })),
+      footprint: obj.footprint ? { ...obj.footprint } : obj.footprint,
+      points: obj.points?.map((point) => ({
+        ...point,
+        snap: point.snap
+          ? {
+              ...point.snap,
+              targetId: point.snap.targetId && idMap.has(point.snap.targetId)
+                ? (idMap.get(point.snap.targetId) || point.snap.targetId)
+                : point.snap.targetId,
+            }
+          : point.snap,
+      })),
+    };
+    if (obj.type === 'post') {
+      clone.name = nextPostLabel(pool);
+      pool = [...pool, clone];
+    }
+    return clone;
+  });
+  return {
+    objects: [...objects, ...clones],
+    cloneIds: clones.map((obj) => obj.id),
+    idMap,
+  };
+}
+
+function applyScale(base: PlanObject[], ids: string[], center: Point, factor: number) {
+  const moving = new Set(ids);
+  const clamped = Math.min(6, Math.max(0.25, factor));
+  return base.map((obj) => {
+    if (!moving.has(obj.id)) return obj;
+    if (obj.type === 'post') {
+      const visual = (Number(obj.visualScale) > 0 ? Number(obj.visualScale) : 1) * clamped;
+      return {
+        ...obj,
+        x: center.x + ((obj.x || 0) - center.x) * clamped,
+        y: center.y + ((obj.y || 0) - center.y) * clamped,
+        visualScale: Math.min(8, Math.max(0.2, visual)),
+      };
+    }
+    if (obj.points) {
+      return {
+        ...obj,
+        points: obj.points.map((point) => ({
+          ...point,
+          x: center.x + (point.x - center.x) * clamped,
+          y: center.y + (point.y - center.y) * clamped,
+        })),
+      };
+    }
+    if (obj.a && obj.b) {
+      return {
+        ...obj,
+        a: { x: center.x + (obj.a.x - center.x) * clamped, y: center.y + (obj.a.y - center.y) * clamped },
+        b: { x: center.x + (obj.b.x - center.x) * clamped, y: center.y + (obj.b.y - center.y) * clamped },
+      };
+    }
+    return {
+      ...obj,
+      x: center.x + ((obj.x || 0) - center.x) * clamped,
+      y: center.y + ((obj.y || 0) - center.y) * clamped,
+    };
+  });
 }
 
 function moveObject(objects: PlanObject[], id: string, dx: number, dy: number) {
@@ -423,6 +546,7 @@ export default function FloorPlanWorkspace({
   const [background, setBackground] = useState<PlanRecord['background']>(null);
   const [scope, setScope] = useState<'plan' | 'job'>('plan');
   const [tool, setTool] = useState<Tool>('select');
+  const [copyMode, setCopyMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -461,10 +585,15 @@ export default function FloorPlanWorkspace({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const objectsRef = useRef(objects);
   const pastRef = useRef<PlanObject[][]>([]);
+  const copyModeRef = useRef(false);
+  const copyTapRef = useRef(false);
+  copyModeRef.current = copyMode;
   const dragRef = useRef<{
     kind: string;
     id?: string;
+    ids?: string[];
     index?: number;
+    base?: PlanObject[];
     last: Point;
     planLast?: Point;
     originObject?: Point;
@@ -714,6 +843,7 @@ export default function FloorPlanWorkspace({
     if (next === tool) return;
     const keepRail = (tool === 'rail' || tool === 'curve') && (next === 'rail' || next === 'curve');
     setTool(next);
+    if (next !== 'move') setCopyMode(false);
     if (!keepRail) setRailDraft(null);
     setWallDraft(null);
     setRubber(null);
@@ -852,7 +982,7 @@ export default function FloorPlanWorkspace({
     return snapPoint(livePlan, pt.x, pt.y, planUnits(18)) || { x: pt.x, y: pt.y, snap: null };
   }
 
-  function linedUp(x: number, y: number, ignoreId?: string) {
+  function linedUp(x: number, y: number, ignoreId?: string | string[]) {
     return alignPosts(objectsRef.current, x, y, planUnits(10), planUnits(18), ignoreId);
   }
 
@@ -1095,15 +1225,39 @@ export default function FloorPlanWorkspace({
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
-    if (tool === 'move') {
+    if (tool === 'move' || tool === 'scale') {
       const hit = hitTest(pt);
-      setSelectedId(hit?.id || null);
-      setHighlight(hit ? [hit.id] : []);
-      setSelectedPoint(null);
+      const ids = hit && highlight.includes(hit.id) ? highlight.slice() : (hit ? [hit.id] : highlight.slice());
+      if (hit && !highlight.includes(hit.id)) {
+        setSelectedId(hit.id);
+        setHighlight([hit.id]);
+      }
+      if (tool === 'scale') {
+        if (!ids.length) return;
+        dragRef.current = {
+          kind: 'pending-scale',
+          ids,
+          anchor: selectionCenter(objectsRef.current, ids),
+          planLast: pt,
+          base: objectsRef.current.map((obj) => ({
+            ...obj,
+            points: obj.points?.map((point) => ({ ...point, snap: point.snap ? { ...point.snap } : point.snap })),
+            footprint: obj.footprint ? { ...obj.footprint } : obj.footprint,
+            hardware: obj.hardware?.map((line) => ({ ...line })),
+          })),
+          last: { x: event.clientX, y: event.clientY },
+          originX: event.clientX,
+          originY: event.clientY,
+          moved: false,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
       if (!hit) return;
       dragRef.current = {
         kind: 'pending-move',
         id: hit.id,
+        ids: highlight.includes(hit.id) ? highlight.slice() : [hit.id],
         last: { x: event.clientX, y: event.clientY },
         planLast: pt,
         originX: event.clientX,
@@ -1158,6 +1312,7 @@ export default function FloorPlanWorkspace({
     const under = hitTest(pt);
     const nextHover = under?.type === 'post' ? under.id : null;
     setHoverId((current) => (current === nextHover ? current : nextHover));
+    if (tool === 'move' || tool === 'scale') setCursor(pt);
     const placingPost = tool === 'newel' && drag?.kind !== 'object' && drag?.kind !== 'point' && drag?.kind !== 'pending-move';
     if (placingPost) {
       const lined = linedUp(pt.x, pt.y);
@@ -1192,12 +1347,27 @@ export default function FloorPlanWorkspace({
       drag.moved = true;
       if (drag.kind === 'pending-move' && drag.id) {
         pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
+        let ids = drag.ids?.length ? drag.ids : [drag.id];
+        if (copyModeRef.current) {
+          const dup = duplicateIds(objectsRef.current, ids);
+          objectsRef.current = dup.objects;
+          setObjects(dup.objects);
+          setSheetObjects(dup.objects);
+          drag.id = dup.idMap.get(drag.id) || dup.cloneIds[0];
+          drag.ids = dup.cloneIds;
+          ids = dup.cloneIds;
+          setHighlight(dup.cloneIds);
+          setSelectedId(drag.id || null);
+        }
         const moving = objectsRef.current.find((obj) => obj.id === drag.id);
         if (moving?.type === 'post' && drag.planLast) {
           drag.originObject = { x: moving.x || 0, y: moving.y || 0 };
           drag.anchor = { x: drag.planLast.x, y: drag.planLast.y };
         }
-        drag.kind = drag.index != null ? 'point' : 'object';
+        drag.kind = 'object';
+      } else if (drag.kind === 'pending-scale') {
+        pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
+        drag.kind = 'scale';
       } else if (drag.kind === 'pending-pan') {
         drag.kind = 'pan';
         drag.last = { x: clientX, y: clientY };
@@ -1213,6 +1383,13 @@ export default function FloorPlanWorkspace({
       setSelectedPoint(null);
       return;
     }
+    if (drag.kind === 'scale' && drag.anchor && drag.planLast && drag.base && drag.ids) {
+      const start = Math.hypot(drag.planLast.x - drag.anchor.x, drag.planLast.y - drag.anchor.y);
+      const now = Math.hypot(pt.x - drag.anchor.x, pt.y - drag.anchor.y);
+      const factor = 1 + (now - start) / planUnits(140);
+      showObjects(applyScale(drag.base, drag.ids, drag.anchor, factor));
+      return;
+    }
     if (drag.kind === 'pan') {
       const svg = svgRef.current;
       if (!svg) return;
@@ -1225,14 +1402,23 @@ export default function FloorPlanWorkspace({
     }
     if (drag.id && drag.planLast && (drag.kind === 'object' || drag.kind === 'point')) {
       const moving = objectsRef.current.find((obj) => obj.id === drag.id);
+      const group = drag.ids?.length ? drag.ids : [drag.id];
       if (drag.kind === 'object' && moving?.type === 'post' && drag.originObject && drag.anchor) {
         const rawX = drag.originObject.x + (pt.x - drag.anchor.x);
         const rawY = drag.originObject.y + (pt.y - drag.anchor.y);
-        const lined = linedUp(rawX, rawY, drag.id);
+        const lined = linedUp(rawX, rawY, group);
         const dx = lined.x - (moving.x || 0);
         const dy = lined.y - (moving.y || 0);
         setGuides(lined.guides);
-        if (dx || dy) showObjects(moveFreeGeometry(objectsRef.current, drag.id, dx, dy));
+        if (dx || dy) showObjects(shiftSelection(objectsRef.current, group, dx, dy));
+        return;
+      }
+      if (drag.kind === 'object' && group.length > 1) {
+        hideGuides();
+        const dx = pt.x - drag.planLast.x;
+        const dy = pt.y - drag.planLast.y;
+        drag.planLast = pt;
+        if (dx || dy) showObjects(shiftSelection(objectsRef.current, group, dx, dy));
         return;
       }
       hideGuides();
@@ -1281,7 +1467,7 @@ export default function FloorPlanWorkspace({
     }
     const drag = dragRef.current;
     if (drag?.kind === 'erase') erasedRef.current = new Set();
-    if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point')) {
+    if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'scale')) {
       setSheetObjects(objectsRef.current);
       markEdit();
     }
@@ -1616,6 +1802,8 @@ export default function FloorPlanWorkspace({
     undo,
     removeSelected,
     chooseTool,
+    toggleCopy: () => setCopyMode((current) => !current),
+    tool,
     hasWall: Boolean(wallDraft),
     hasSelection: Boolean(selectedId),
   });
@@ -1625,6 +1813,8 @@ export default function FloorPlanWorkspace({
     undo,
     removeSelected,
     chooseTool,
+    toggleCopy: () => setCopyMode((current) => !current),
+    tool,
     hasWall: Boolean(wallDraft),
     hasSelection: Boolean(selectedId),
   };
@@ -1633,6 +1823,7 @@ export default function FloorPlanWorkspace({
     function onKey(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (event.key !== 'Control') copyTapRef.current = false;
       if (event.key === 'Escape') {
         actionsRef.current.chooseTool('select');
       } else if (event.key === 'Enter') {
@@ -1640,6 +1831,9 @@ export default function FloorPlanWorkspace({
         if (actionsRef.current.hasWall) actionsRef.current.finishWall();
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && actionsRef.current.hasSelection) {
         actionsRef.current.removeSelected();
+        event.preventDefault();
+      } else if (event.key === 'Control' && !event.repeat && actionsRef.current.tool === 'move') {
+        copyTapRef.current = true;
         event.preventDefault();
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         actionsRef.current.undo();
@@ -1653,8 +1847,17 @@ export default function FloorPlanWorkspace({
         }
       }
     }
+    function onKeyUp(event: KeyboardEvent) {
+      if (event.key !== 'Control' || !copyTapRef.current) return;
+      copyTapRef.current = false;
+      if (actionsRef.current.tool === 'move') actionsRef.current.toggleCopy();
+    }
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   }, []);
 
   useEffect(() => {
@@ -1695,7 +1898,7 @@ export default function FloorPlanWorkspace({
 
   const eraseHoverId = tool === 'erase' && cursor ? hitTest(cursor)?.id || null : null;
   const activeTool = DRAW_TOOLS.find((item) => item.id === tool);
-  const toolLabel = activeTool?.key ? `${activeTool.key}  ${activeTool.label}` : (activeTool?.label || 'Select');
+  const toolLabel = `${activeTool?.key ? `${activeTool.key}  ${activeTool.label}` : (activeTool?.label || 'Select')}${tool === 'move' && copyMode ? '  +' : ''}`;
 
   const layout = (
     <Box
@@ -1749,7 +1952,7 @@ export default function FloorPlanWorkspace({
                 width="100%"
                 height="100%"
                 tabIndex={0}
-                style={{ touchAction: 'none', outline: 'none', cursor: tool === 'erase' ? ERASE_CURSOR : tool === 'pan' ? 'grab' : tool === 'move' ? 'move' : tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
+                style={{ touchAction: 'none', outline: 'none', cursor: tool === 'erase' ? ERASE_CURSOR : tool === 'pan' ? 'grab' : tool === 'move' ? 'move' : tool === 'scale' ? 'nwse-resize' : tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
@@ -1994,6 +2197,18 @@ export default function FloorPlanWorkspace({
                   </g>
                 )}
                 {calPoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={5} fill="#c62828" />)}
+                {tool === 'move' && copyMode && cursor && (
+                  <text
+                    x={cursor.x + planUnits(16)}
+                    y={cursor.y - planUnits(16)}
+                    fill="#111"
+                    fontSize={planUnits(18)}
+                    fontWeight="700"
+                    style={{ pointerEvents: 'none' }}
+                  >
+                    +
+                  </text>
+                )}
               </svg>
             </Box>
             {selected && selected.type !== 'post' && (

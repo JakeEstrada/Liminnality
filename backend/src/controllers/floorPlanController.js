@@ -87,6 +87,11 @@ function sanitizeObject(raw) {
       mountMode,
       x: finite(raw.x) || 0,
       y: finite(raw.y) || 0,
+      visualScale: (() => {
+        const value = finite(raw.visualScale);
+        if (!(value > 0)) return 1;
+        return Math.min(8, Math.max(0.2, value));
+      })(),
       footprint: {
         w: finite(raw.footprint?.w),
         d: finite(raw.footprint?.d),

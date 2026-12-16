@@ -20,6 +20,7 @@ export type PlanObject = {
   model?: string;
   mountMode?: string;
   footprint?: { w?: number; d?: number };
+  visualScale?: number;
   points?: Array<Point & { snap?: Snap | null }>;
   segments?: Array<{
     slope?: string;
