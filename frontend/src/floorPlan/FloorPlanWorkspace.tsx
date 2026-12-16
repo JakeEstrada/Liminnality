@@ -1188,7 +1188,41 @@ export default function FloorPlanWorkspace({
     const response = await api.post(`/jobs/${jobId}/floor-plans`, { name: plans.length ? `Plan ${plans.length + 1}` : 'Main stair' });
     const plan = response.data.plan as PlanRecord;
     setPlans((prev) => [...prev, plan]);
-    openPlan(plan);
+    if (fullPage) {
+      openPlan(plan);
+      return plan;
+    }
+    navigate(floorPlanPagePath(jobId, location.pathname, plan.id));
+    return plan;
+  }
+
+  async function deletePlan(planId: string) {
+    if (!jobId || !planId) return;
+    const plan = plans.find((item) => item.id === planId);
+    if (!window.confirm(`Delete ${plan?.name || 'this floor plan'}?`)) return;
+    try {
+      await api.delete(`/jobs/${jobId}/floor-plans/${planId}`);
+      const rest = plans.filter((item) => item.id !== planId);
+      setPlans(rest);
+      if (activeId === planId) {
+        if (rest[0]) openPlan(rest[0]);
+        else {
+          setActiveId(null);
+          setObjects([]);
+          setSheetObjects([]);
+          objectsRef.current = [];
+          setName('');
+          setBackground(null);
+          setCalibration(null);
+          setSupplies([]);
+          setBg(null);
+          setDirty(false);
+        }
+      }
+      toast.success('Floor plan deleted');
+    } catch (error) {
+      toast.error(error?.response?.data?.error || 'Could not delete that floor plan');
+    }
   }
 
   async function persist(planId: string) {
@@ -1252,19 +1286,8 @@ export default function FloorPlanWorkspace({
   }
 
   async function removePlan() {
-    if (!jobId || !activeId) return;
-    if (!window.confirm('Delete this floor plan?')) return;
-    await api.delete(`/jobs/${jobId}/floor-plans/${activeId}`);
-    const rest = plans.filter((plan) => plan.id !== activeId);
-    setPlans(rest);
-    if (rest[0]) openPlan(rest[0]);
-    else {
-      setActiveId(null);
-      setObjects([]);
-      setSheetObjects([]);
-      setName('');
-      setBackground(null);
-    }
+    if (!activeId) return;
+    await deletePlan(activeId);
   }
 
   function planUnits(pixels: number) {
@@ -2575,24 +2598,31 @@ export default function FloorPlanWorkspace({
         </Box>
       );
     }
-    if (!plans.length) {
-      return (
-        <Box sx={{ minHeight: 280, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 1.5 }}>
-          <Typography color="text.secondary">No floor plan uploaded</Typography>
+    return (
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+          <Button variant="contained" onClick={() => { void createPlan(); }}>
+            Generate new
+          </Button>
           <UploadPlanButton onUpload={onUpload} />
         </Box>
-      );
-    }
-    return (
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
-        {plans.map((plan) => (
-          <PlanDocument
-            key={plan.id}
-            jobId={jobId || ''}
-            plan={plan}
-            onOpen={() => navigate(floorPlanPagePath(jobId || '', location.pathname, plan.id))}
-          />
-        ))}
+        {!plans.length ? (
+          <Box sx={{ minHeight: 200, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Typography color="text.secondary">No floor plan yet. Generate a blank sheet or upload a shop drawing.</Typography>
+          </Box>
+        ) : (
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
+            {plans.map((plan) => (
+              <PlanDocument
+                key={plan.id}
+                jobId={jobId || ''}
+                plan={plan}
+                onOpen={() => navigate(floorPlanPagePath(jobId || '', location.pathname, plan.id))}
+                onDelete={() => { void deletePlan(plan.id); }}
+              />
+            ))}
+          </Box>
+        )}
       </Box>
     );
   }
@@ -3297,10 +3327,12 @@ function PlanDocument({
   jobId,
   plan,
   onOpen,
+  onDelete,
 }: {
   jobId: string;
   plan: PlanRecord;
   onOpen: () => void;
+  onDelete?: () => void;
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -3340,6 +3372,7 @@ function PlanDocument({
     };
   }, [jobId, plan.id, plan.background?.fileId, plan.background?.page]);
   const hasFile = Boolean(plan.background?.fileId);
+  const hasDrawing = Array.isArray(plan.objects) && plan.objects.length > 0;
   return (
     <Box
       role="button"
@@ -3356,14 +3389,38 @@ function PlanDocument({
         borderRadius: 1,
         overflow: 'hidden',
         bgcolor: 'background.paper',
+        position: 'relative',
       }}
     >
+      {onDelete && (
+        <Button
+          size="small"
+          aria-label={`Delete ${plan.name || 'floor plan'}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onDelete();
+          }}
+          sx={{
+            position: 'absolute',
+            top: 6,
+            right: 6,
+            zIndex: 1,
+            minWidth: 32,
+            px: 0.75,
+            bgcolor: 'rgba(0,0,0,0.55)',
+            color: '#ff8a80',
+            '&:hover': { bgcolor: 'rgba(0,0,0,0.75)', color: '#ff5252' },
+          }}
+        >
+          Delete
+        </Button>
+      )}
       <Box sx={{ height: 200, bgcolor: '#f7f7f7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {url ? (
           <Box component="img" src={url} alt={plan.name || 'Floor plan'} sx={{ width: '100%', height: '100%', objectFit: 'contain' }} />
         ) : (
           <Typography variant="body2" color="text.secondary" sx={{ px: 2, textAlign: 'center' }}>
-            {hasFile && !failed ? 'Loading plan…' : 'No document uploaded'}
+            {hasFile && !failed ? 'Loading plan…' : hasDrawing ? 'CAD plan' : 'Blank sheet'}
           </Typography>
         )}
       </Box>
