@@ -2390,18 +2390,22 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
   };
 
   const handlePrintBench = async () => {
-    const jobs = await Promise.all(
-      benchJobs.map(async (job) => {
-        if (jobSiteAddress(job)) return job;
-        try {
-          const response = await axios.get(`${API_URL}/jobs/${job._id}`);
-          return response.data || job;
-        } catch {
-          return job;
-        }
-      }),
+    const enrichJob = async (job) => {
+      if (jobSiteAddress(job)) return job;
+      try {
+        const response = await axios.get(`${API_URL}/jobs/${job._id}`);
+        return response.data || job;
+      } catch {
+        return job;
+      }
+    };
+    const [jobs, scheduled] = await Promise.all([
+      Promise.all(benchJobs.map(enrichJob)),
+      Promise.all(scheduledJobs.map(enrichJob)),
+    ]);
+    writeCalendarBenchPrintData(
+      buildCalendarBenchPrintData(jobs, { hideSensitive, scheduledJobs: scheduled }),
     );
-    writeCalendarBenchPrintData(buildCalendarBenchPrintData(jobs, { hideSensitive }));
     window.open('/print/calendar-bench', '_blank', 'noopener,noreferrer');
   };
 
@@ -2642,6 +2646,26 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
             gap: 0.5,
           }}
         >
+          {!tvMode ? (
+            <Tooltip title="Print bench & who is scheduled">
+              <IconButton
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlePrintBench();
+                }}
+                size="small"
+                sx={{
+                  backgroundColor: theme.palette.background.paper,
+                  border: `1px solid ${theme.palette.divider}`,
+                  '&:hover': {
+                    backgroundColor: theme.palette.mode === 'dark' ? '#2A2A2A' : '#f5f5f5',
+                  },
+                }}
+              >
+                <PrintIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          ) : null}
           <Tooltip title="Bench settings">
             <IconButton
               onClick={(e) => {
@@ -2677,7 +2701,7 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
                 <ListItemIcon>
                   <PrintIcon fontSize="small" />
                 </ListItemIcon>
-                <ListItemText primary="Print bench" />
+                <ListItemText primary="Print bench & schedule" />
               </MenuItem>
             ) : null}
             {!tvMode ? (

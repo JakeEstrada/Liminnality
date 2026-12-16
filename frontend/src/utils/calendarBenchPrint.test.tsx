@@ -106,4 +106,68 @@ describe('calendar bench print', () => {
     sessionStorage.removeItem(CALENDAR_BENCH_PRINT_STORAGE_KEY);
     localStorage.removeItem(CALENDAR_BENCH_PRINT_STORAGE_KEY);
   });
+
+  it('fills start, finish, and who for scheduled jobs', () => {
+    const data = buildCalendarBenchPrintData([], {
+      scheduledJobs: [
+        job({
+          title: 'Bath vanity',
+          customerId: { name: 'Bea North', address: { street: '9 Pier Ave', city: 'San Clemente', state: 'CA', zip: '92672' } },
+          schedule: {
+            entries: [
+              { installer: 'Carlos', startDate: '2026-04-02', endDate: '2026-04-03' },
+              { installer: 'Dana', startDate: '2026-04-04', endDate: '2026-04-04' },
+            ],
+          },
+        }),
+      ],
+    });
+
+    expect(data.rows).toHaveLength(0);
+    expect(data.scheduledRows).toHaveLength(2);
+    expect(data.scheduledRows[0]).toMatchObject({
+      customerName: 'Bea North',
+      startDate: '4/2/2026',
+      finishDate: '4/3/2026',
+      who: 'Carlos',
+    });
+    expect(data.scheduledRows[1]).toMatchObject({
+      who: 'Dana',
+      startDate: '4/4/2026',
+      finishDate: '4/4/2026',
+    });
+  });
+
+  it('prints scheduled who on the worksheet', () => {
+    writeCalendarBenchPrintData(
+      buildCalendarBenchPrintData([job()], {
+        scheduledJobs: [
+          job({
+            title: 'Master bath',
+            customerId: { name: 'Bea North', address: { street: '9 Pier Ave', city: 'San Clemente', state: 'CA', zip: '92672' } },
+            schedule: {
+              installer: 'Carlos',
+              installers: ['Carlos'],
+              startDate: '2026-04-02',
+              endDate: '2026-04-03',
+            },
+          }),
+        ],
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <CalendarBenchPrintPage />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('Scheduled')).toBeInTheDocument();
+    expect(screen.getByText('Carlos')).toBeInTheDocument();
+    expect(screen.getByText('4/2/2026')).toBeInTheDocument();
+    expect(screen.getByText('4/3/2026')).toBeInTheDocument();
+
+    sessionStorage.removeItem(CALENDAR_BENCH_PRINT_STORAGE_KEY);
+    localStorage.removeItem(CALENDAR_BENCH_PRINT_STORAGE_KEY);
+  });
 });

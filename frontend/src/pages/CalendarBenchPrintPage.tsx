@@ -1,5 +1,5 @@
 /**
- * CalendarBenchPrintPage — Printable install-bench worksheet.
+ * CalendarBenchPrintPage — Printable install-bench + scheduled crew worksheet.
  * Route: /print/calendar-bench
  * Docs: ../../../docs/PAGES.md#calendarbenchprintpagetsx
  */
@@ -7,7 +7,7 @@ import { Box, Button, Stack, Typography } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import PrintIcon from '@mui/icons-material/Print';
 import { useNavigate } from 'react-router-dom';
-import { readCalendarBenchPrintData } from '../utils/calendarBenchPrint';
+import { readCalendarBenchPrintData, type CalendarBenchPrintRow } from '../utils/calendarBenchPrint';
 
 const BLANK_ROWS = 3;
 
@@ -32,6 +32,114 @@ const tdSx = {
   overflowWrap: 'anywhere',
 };
 
+function WorksheetTable({
+  rows,
+  blankCount,
+  fillSchedule,
+}: {
+  rows: CalendarBenchPrintRow[];
+  blankCount: number;
+  fillSchedule: boolean;
+}) {
+  const blanks = Array.from({ length: blankCount }, (_, i) => i);
+
+  return (
+    <Box
+      component="table"
+      sx={{
+        width: '100%',
+        borderCollapse: 'collapse',
+        tableLayout: 'fixed',
+      }}
+    >
+      <Box component="thead">
+        <Box component="tr">
+          <Box component="th" sx={{ ...thSx, width: '20%' }}>
+            Customer / job
+          </Box>
+          <Box component="th" sx={{ ...thSx, width: '14%' }}>
+            Address
+          </Box>
+          <Box component="th" sx={{ ...thSx, width: '9%' }}>
+            Deposit paid
+          </Box>
+          <Box component="th" sx={{ ...thSx, width: '12%' }}>
+            Schedule
+          </Box>
+          <Box component="th" sx={{ ...thSx, width: '13%' }}>
+            Payments
+          </Box>
+          <Box component="th" sx={{ ...thSx, width: '8%' }}>
+            Total
+          </Box>
+          <Box component="th" sx={{ ...thSx, width: '8%' }}>
+            Start
+          </Box>
+          <Box component="th" sx={{ ...thSx, width: '8%' }}>
+            Finish
+          </Box>
+          <Box component="th" sx={{ ...thSx, width: '8%' }}>
+            Who
+          </Box>
+        </Box>
+      </Box>
+      <Box component="tbody">
+        {rows.map((row, index) => (
+          <Box component="tr" key={`${row.customerName}-${row.jobTitle}-${row.who}-${row.startDate}-${index}`}>
+            <Box component="td" sx={tdSx}>
+              <Box sx={{ fontWeight: 700 }}>{row.customerName}</Box>
+              <Box sx={{ fontSize: 11, mt: 0.25 }}>{row.jobTitle}</Box>
+            </Box>
+            <Box component="td" sx={tdSx}>
+              {row.address || '—'}
+            </Box>
+            <Box component="td" sx={tdSx}>
+              {row.depositDate || '—'}
+            </Box>
+            <Box component="td" sx={tdSx}>
+              <Box sx={{ fontWeight: 700 }}>{row.scheduleShort || '—'}</Box>
+              {row.scheduleDetail ? (
+                <Box sx={{ fontSize: 10, mt: 0.35, color: '#333' }}>{row.scheduleDetail}</Box>
+              ) : null}
+            </Box>
+            <Box component="td" sx={tdSx}>
+              {row.payments || '—'}
+              {row.lastPaymentDate && row.payments.includes(' · ') ? (
+                <Box sx={{ fontSize: 10, mt: 0.5, color: '#333' }}>Last {row.lastPaymentDate}</Box>
+              ) : null}
+            </Box>
+            <Box component="td" sx={{ ...tdSx, fontWeight: 700, whiteSpace: 'nowrap' }}>
+              {row.total}
+            </Box>
+            <Box component="td" sx={tdSx}>
+              {fillSchedule ? row.startDate || '—' : null}
+            </Box>
+            <Box component="td" sx={tdSx}>
+              {fillSchedule ? row.finishDate || '—' : null}
+            </Box>
+            <Box component="td" sx={{ ...tdSx, fontWeight: fillSchedule && row.who ? 700 : 400 }}>
+              {fillSchedule ? row.who || '—' : null}
+            </Box>
+          </Box>
+        ))}
+        {blanks.map((key) => (
+          <Box component="tr" key={`blank-${key}`}>
+            <Box component="td" sx={tdSx} />
+            <Box component="td" sx={tdSx} />
+            <Box component="td" sx={tdSx} />
+            <Box component="td" sx={tdSx} />
+            <Box component="td" sx={tdSx} />
+            <Box component="td" sx={tdSx} />
+            <Box component="td" sx={tdSx} />
+            <Box component="td" sx={tdSx} />
+            <Box component="td" sx={tdSx} />
+          </Box>
+        ))}
+      </Box>
+    </Box>
+  );
+}
+
 export default function CalendarBenchPrintPage() {
   const navigate = useNavigate();
   const data = readCalendarBenchPrintData();
@@ -54,7 +162,8 @@ export default function CalendarBenchPrintPage() {
     );
   }
 
-  const extraBlanks = Array.from({ length: data.rows.length ? BLANK_ROWS : 8 }, (_, i) => i);
+  const scheduledRows = data.scheduledRows || [];
+  const benchBlanks = data.rows.length ? BLANK_ROWS : scheduledRows.length ? 0 : 8;
 
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: '#e8e8e8' }}>
@@ -75,7 +184,7 @@ export default function CalendarBenchPrintPage() {
         }}
       >
         <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-          Install bench
+          Bench & schedule
         </Typography>
         <Stack direction="row" gap={1}>
           <Button variant="contained" size="small" startIcon={<PrintIcon />} onClick={() => window.print()}>
@@ -126,93 +235,21 @@ export default function CalendarBenchPrintPage() {
             <Typography sx={{ fontSize: 12 }}>{data.printedAt}</Typography>
           </Box>
 
-          <Box
-            component="table"
-            sx={{
-              width: '100%',
-              borderCollapse: 'collapse',
-              tableLayout: 'fixed',
-            }}
-          >
-            <Box component="thead">
-              <Box component="tr">
-                <Box component="th" sx={{ ...thSx, width: '20%' }}>
-                  Customer / job
-                </Box>
-                <Box component="th" sx={{ ...thSx, width: '14%' }}>
-                  Address
-                </Box>
-                <Box component="th" sx={{ ...thSx, width: '9%' }}>
-                  Deposit paid
-                </Box>
-                <Box component="th" sx={{ ...thSx, width: '12%' }}>
-                  Schedule
-                </Box>
-                <Box component="th" sx={{ ...thSx, width: '13%' }}>
-                  Payments
-                </Box>
-                <Box component="th" sx={{ ...thSx, width: '8%' }}>
-                  Total
-                </Box>
-                <Box component="th" sx={{ ...thSx, width: '8%' }}>
-                  Start
-                </Box>
-                <Box component="th" sx={{ ...thSx, width: '8%' }}>
-                  Finish
-                </Box>
-                <Box component="th" sx={{ ...thSx, width: '8%' }}>
-                  Who
-                </Box>
+          <WorksheetTable rows={data.rows} blankCount={benchBlanks} fillSchedule={false} />
+
+          {scheduledRows.length > 0 ? (
+            <Box sx={{ mt: 3, pageBreakBefore: scheduledRows.length > 4 ? 'always' : 'auto' }}>
+              <Box sx={{ mb: 1.5 }}>
+                <Typography sx={{ fontWeight: 800, fontSize: 20, letterSpacing: '-0.02em' }}>
+                  Scheduled
+                </Typography>
+                <Typography sx={{ fontSize: 12, mt: 0.25 }}>
+                  Who is on the calendar — start, finish, and installer from the schedule.
+                </Typography>
               </Box>
+              <WorksheetTable rows={scheduledRows} blankCount={0} fillSchedule />
             </Box>
-            <Box component="tbody">
-              {data.rows.map((row, index) => (
-                <Box component="tr" key={`${row.customerName}-${row.jobTitle}-${index}`}>
-                  <Box component="td" sx={tdSx}>
-                    <Box sx={{ fontWeight: 700 }}>{row.customerName}</Box>
-                    <Box sx={{ fontSize: 11, mt: 0.25 }}>{row.jobTitle}</Box>
-                  </Box>
-                  <Box component="td" sx={tdSx}>
-                    {row.address || '—'}
-                  </Box>
-                  <Box component="td" sx={tdSx}>
-                    {row.depositDate || '—'}
-                  </Box>
-                  <Box component="td" sx={tdSx}>
-                    <Box sx={{ fontWeight: 700 }}>{row.scheduleShort || '—'}</Box>
-                    {row.scheduleDetail ? (
-                      <Box sx={{ fontSize: 10, mt: 0.35, color: '#333' }}>{row.scheduleDetail}</Box>
-                    ) : null}
-                  </Box>
-                  <Box component="td" sx={tdSx}>
-                    {row.payments || '—'}
-                    {row.lastPaymentDate && row.payments.includes(' · ') ? (
-                      <Box sx={{ fontSize: 10, mt: 0.5, color: '#333' }}>Last {row.lastPaymentDate}</Box>
-                    ) : null}
-                  </Box>
-                  <Box component="td" sx={{ ...tdSx, fontWeight: 700, whiteSpace: 'nowrap' }}>
-                    {row.total}
-                  </Box>
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                </Box>
-              ))}
-              {extraBlanks.map((key) => (
-                <Box component="tr" key={`blank-${key}`}>
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                  <Box component="td" sx={tdSx} />
-                </Box>
-              ))}
-            </Box>
-          </Box>
+          ) : null}
         </Box>
       </Box>
     </Box>
