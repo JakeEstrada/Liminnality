@@ -311,6 +311,44 @@ function selectionRect(a: Point, b: Point) {
   return { x, y, w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
 }
 
+function pointInBox(point: Point, box: { x: number; y: number; w: number; h: number }, pad = 0) {
+  return point.x >= box.x - pad
+    && point.x <= box.x + box.w + pad
+    && point.y >= box.y - pad
+    && point.y <= box.y + box.h + pad;
+}
+
+function segmentsCross(a: Point, b: Point, c: Point, d: Point) {
+  const side = (p: Point, q: Point, r: Point) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+}
+
+function segmentHitsRect(a: Point, b: Point, box: { x: number; y: number; w: number; h: number }, pad = 0) {
+  if (pointInBox(a, box, pad) || pointInBox(b, box, pad)) return true;
+  const left = box.x - pad;
+  const right = box.x + box.w + pad;
+  const top = box.y - pad;
+  const bottom = box.y + box.h + pad;
+  const edges: Array<[Point, Point]> = [
+    [{ x: left, y: top }, { x: right, y: top }],
+    [{ x: right, y: top }, { x: right, y: bottom }],
+    [{ x: right, y: bottom }, { x: left, y: bottom }],
+    [{ x: left, y: bottom }, { x: left, y: top }],
+  ];
+  return edges.some(([c, d]) => segmentsCross(a, b, c, d));
+}
+
+function railSelectPad(obj: PlanObject, list: PlanObject[], scale: number | null) {
+  const halves = (obj.points || []).map((point) => {
+    const id = point.snap?.targetId;
+    if (!id) return 0;
+    const post = list.find((item) => item.id === id && item.type === 'post');
+    return post ? displayHalf(post, scale) : 0;
+  }).filter((value) => value > 0);
+  const thickness = halves.length ? halves.reduce((sum, value) => sum + value, 0) / halves.length : 11;
+  return thickness / 2;
+}
+
 function idsInRect(list: PlanObject[], a: Point, b: Point, scale: number | null) {
   const box = selectionRect(a, b);
   const ids: string[] = [];
@@ -320,6 +358,15 @@ function idsInRect(list: PlanObject[], a: Point, b: Point, scale: number | null)
       const x = (obj.x || 0) - half;
       const y = (obj.y || 0) - half;
       const hit = x < box.x + box.w && x + half * 2 > box.x && y < box.y + box.h && y + half * 2 > box.y;
+      if (hit) ids.push(obj.id);
+      return;
+    }
+    if (obj.type === 'rail' && obj.points?.length) {
+      const stroke = railStroke(obj.points, obj.segments);
+      const pad = railSelectPad(obj, list, scale);
+      const hit = stroke.length === 1
+        ? pointInBox(stroke[0], box, pad)
+        : stroke.some((point, index) => index > 0 && segmentHitsRect(stroke[index - 1], point, box, pad));
       if (hit) ids.push(obj.id);
       return;
     }
