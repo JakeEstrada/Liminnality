@@ -69,6 +69,116 @@ export function rectCorners(obj: PlanObject, scale: number): Point[] {
   }));
 }
 
+/** Corners + center for rects/groups/posts; endpoints for rails. */
+export function objectVertices(obj: PlanObject, scale: number): Point[] {
+  if (obj.type === 'rect') {
+    const corners = rectCorners(obj, scale);
+    const cx = corners.reduce((sum, point) => sum + point.x, 0) / corners.length;
+    const cy = corners.reduce((sum, point) => sum + point.y, 0) / corners.length;
+    return [...corners, { x: cx, y: cy }];
+  }
+  if (obj.type === 'group') {
+    const corners = (obj.children || []).flatMap((child) => (
+      child.type === 'rect' ? rectCorners(child, scale) : [{ x: child.x || 0, y: child.y || 0 }]
+    ));
+    if (!corners.length) return [{ x: obj.x || 0, y: obj.y || 0 }];
+    const minX = Math.min(...corners.map((point) => point.x));
+    const maxX = Math.max(...corners.map((point) => point.x));
+    const minY = Math.min(...corners.map((point) => point.y));
+    const maxY = Math.max(...corners.map((point) => point.y));
+    return [
+      { x: minX, y: minY },
+      { x: maxX, y: minY },
+      { x: maxX, y: maxY },
+      { x: minX, y: maxY },
+      { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
+      ...corners,
+    ];
+  }
+  if (obj.type === 'post' || obj.type === 'fitting') {
+    return [{ x: obj.x || 0, y: obj.y || 0 }];
+  }
+  if (obj.points?.length) {
+    const ends = obj.points.map((point) => ({ x: point.x, y: point.y }));
+    if (ends.length === 1) return ends;
+    const mid = {
+      x: (ends[0].x + ends[ends.length - 1].x) / 2,
+      y: (ends[0].y + ends[ends.length - 1].y) / 2,
+    };
+    return [...ends, mid];
+  }
+  if (obj.a && obj.b) {
+    return [
+      { x: obj.a.x, y: obj.a.y },
+      { x: obj.b.x, y: obj.b.y },
+      { x: (obj.a.x + obj.b.x) / 2, y: (obj.a.y + obj.b.y) / 2 },
+    ];
+  }
+  if (obj.x != null || obj.y != null) return [{ x: obj.x || 0, y: obj.y || 0 }];
+  return [];
+}
+
+export function collectVertices(
+  objects: PlanObject[],
+  scale: number,
+  ignoreIds?: Iterable<string>,
+) {
+  const skip = new Set(ignoreIds || []);
+  const points: Point[] = [];
+  objects.forEach((obj) => {
+    if (skip.has(obj.id)) return;
+    objectVertices(obj, scale).forEach((point) => points.push(point));
+  });
+  return points;
+}
+
+export function snapToGrid(pt: Point, pitch: number, origin: Point = { x: 0, y: 0 }) {
+  if (!(pitch > 0)) return { ...pt };
+  return {
+    x: origin.x + Math.round((pt.x - origin.x) / pitch) * pitch,
+    y: origin.y + Math.round((pt.y - origin.y) / pitch) * pitch,
+  };
+}
+
+export function nearestPoint(pt: Point, candidates: Point[], threshold: number) {
+  let best: { point: Point; distance: number } | null = null;
+  candidates.forEach((candidate) => {
+    const distance = Math.hypot(candidate.x - pt.x, candidate.y - pt.y);
+    if (distance > threshold) return;
+    if (!best || distance < best.distance) best = { point: candidate, distance };
+  });
+  return best;
+}
+
+/** Prefer vertices (corners/centers), then grid dots. */
+export function snapDraftPoint(
+  pt: Point,
+  objects: PlanObject[],
+  scale: number,
+  threshold: number,
+  options?: {
+    ignoreIds?: Iterable<string>;
+    gridPitch?: number;
+    gridOrigin?: Point;
+  },
+) {
+  const vertices = collectVertices(objects, scale, options?.ignoreIds);
+  const vertex = nearestPoint(pt, vertices, threshold);
+  if (vertex) return { ...vertex.point, kind: 'vertex' as const };
+  const pitch = options?.gridPitch || 0;
+  if (pitch > 0) {
+    const grid = snapToGrid(pt, pitch, options?.gridOrigin);
+    if (Math.hypot(grid.x - pt.x, grid.y - pt.y) <= threshold) {
+      return { ...grid, kind: 'grid' as const };
+    }
+  }
+  return { ...pt, kind: 'free' as const };
+}
+
+export function blankGridPitch(unitsPerInch = blankUnitsPerInch(), spacingIn = BLANK_SHEET.spacingIn) {
+  return spacingIn * unitsPerInch;
+}
+
 export function rectHit(obj: PlanObject, pt: Point, scale: number, pad = 0) {
   const corners = rectCorners(obj, scale);
   if (corners.length < 4) return false;
@@ -190,16 +300,13 @@ export function snapOffsetToCorners(
   dy: number,
   scale: number,
   threshold: number,
+  gridPitch = 0,
 ) {
   const moving = new Set(ids);
   const movingCorners: Point[] = [];
   const fixedCorners: Point[] = [];
   objects.forEach((obj) => {
-    const corners = obj.type === 'rect'
-      ? rectCorners(obj, scale)
-      : obj.type === 'post'
-        ? [{ x: obj.x || 0, y: obj.y || 0 }]
-        : (obj.points || []).map((point) => ({ x: point.x, y: point.y }));
+    const corners = objectVertices(obj, scale);
     if (moving.has(obj.id)) {
       corners.forEach((point) => movingCorners.push({ x: point.x + dx, y: point.y + dy }));
     } else {
@@ -219,6 +326,15 @@ export function snapOffsetToCorners(
         snapDy = dy + (to.y - from.y);
       }
     });
+    if (gridPitch > 0) {
+      const grid = snapToGrid(from, gridPitch);
+      const dist = Math.hypot(from.x - grid.x, from.y - grid.y);
+      if (dist < best) {
+        best = dist;
+        snapDx = dx + (grid.x - from.x);
+        snapDy = dy + (grid.y - from.y);
+      }
+    }
   });
   if (best <= threshold) {
     const at = { x: 0, y: 0 };
