@@ -10,6 +10,11 @@ export const BLANK_SHEET = {
   pageW: 1320,
   pageH: 1020,
   unitsPerPrintedInch: 120,
+  /** Hardware list column — matches Hardware-Grid.html page units. */
+  scheduleWidth: 267,
+  scheduleRowH: 47.4,
+  scheduleFont: 18,
+  scheduleGap: 42,
 };
 
 export function blankUnitsPerInch(scaleRatio = BLANK_SHEET.scaleRatio) {

@@ -92,6 +92,7 @@ type Tool =
   | 'flight'
   | 'newel'
   | 'waterfall'
+  | 'line'
   | 'rail'
   | 'rect'
   | 'rotate'
@@ -162,7 +163,8 @@ const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
   { id: 'rotate', label: 'Rotate', key: 'Q' },
   { id: 'measure', label: 'Measure', key: 'T' },
   { id: 'erase', label: 'Eraser', key: 'E' },
-  { id: 'rail', label: 'Line', key: 'L' },
+  { id: 'line', label: 'Line', key: 'L' },
+  { id: 'rail', label: 'Railing', key: 'Ctrl+R' },
   { id: 'rect', label: 'Rectangle', key: 'R' },
   { id: 'newel', label: 'Newel', key: 'N' },
   { id: 'curve', label: 'Curve', key: 'C' },
@@ -177,7 +179,7 @@ const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
 
 const TOOL_KEYS: Record<string, Tool> = {
   e: 'erase',
-  l: 'rail',
+  l: 'line',
   r: 'rect',
   n: 'newel',
   c: 'curve',
@@ -945,8 +947,7 @@ export default function FloorPlanWorkspace({
           setBgFailed(false);
           if (!first.background?.fileId) {
             const units = blankUnitsPerInch();
-            const left = units * 40;
-            // Frame the letter sheet tightly so the Hardware-Grid pitch reads at true size.
+            const left = BLANK_SHEET.scheduleWidth + BLANK_SHEET.scheduleGap;
             setView({
               x: -left - 12,
               y: -units * 8,
@@ -1302,7 +1303,7 @@ export default function FloorPlanWorkspace({
     setPlaceCopy(null);
     if (!plan.background?.fileId) {
       const units = blankUnitsPerInch();
-      const left = units * 40;
+      const left = BLANK_SHEET.scheduleWidth + BLANK_SHEET.scheduleGap;
       setView({
         x: -left - 12,
         y: -units * 8,
@@ -1811,8 +1812,9 @@ export default function FloorPlanWorkspace({
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
-    if (tool === 'landing' || tool === 'mountEdge') {
-      setRubber({ kind: tool, start: pt, current: pt });
+    if (tool === 'line' || tool === 'landing' || tool === 'mountEdge') {
+      const at = tool === 'line' ? draftSnap(pt) : pt;
+      setRubber({ kind: tool, start: at, current: at });
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
@@ -2107,7 +2109,7 @@ export default function FloorPlanWorkspace({
       return;
     }
     if (rubber) {
-      setRubber({ ...rubber, current: pt });
+      setRubber({ ...rubber, current: rubber.kind === 'line' ? draftSnap(pt) : pt });
       return;
     }
     if (railRef.current && (tool === 'rail' || tool === 'curve') && drag?.kind !== 'pending-move' && drag?.kind !== 'object' && drag?.kind !== 'point') {
@@ -2304,9 +2306,18 @@ export default function FloorPlanWorkspace({
     }
     if (rubber && pt) {
       const { start, kind } = rubber;
-      if (Math.hypot(pt.x - start.x, pt.y - start.y) > 4) {
-        if (kind === 'mountEdge') {
-          mutate([...objectsRef.current, { id: uid(), type: 'mountEdge', a: start, b: pt }]);
+      const end = kind === 'line' ? draftSnap(pt) : pt;
+      if (Math.hypot(end.x - start.x, end.y - start.y) > 4) {
+        if (kind === 'line') {
+          mutate([...objectsRef.current, {
+            id: uid(),
+            type: 'wall',
+            name: 'Line',
+            points: [start, end],
+            mountingEdges: [],
+          }]);
+        } else if (kind === 'mountEdge') {
+          mutate([...objectsRef.current, { id: uid(), type: 'mountEdge', a: start, b: end }]);
         } else if (kind === 'landing') {
           mutate([...objectsRef.current, {
             id: uid(),
@@ -2314,9 +2325,9 @@ export default function FloorPlanWorkspace({
             mountingEdges: [],
             points: [
               { x: start.x, y: start.y },
-              { x: pt.x, y: start.y },
-              { x: pt.x, y: pt.y },
-              { x: start.x, y: pt.y },
+              { x: end.x, y: start.y },
+              { x: end.x, y: end.y },
+              { x: start.x, y: end.y },
             ],
           }]);
         }
@@ -2685,6 +2696,11 @@ export default function FloorPlanWorkspace({
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         actionsRef.current.undo();
         event.preventDefault();
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'r') {
+        copyTapRef.current = false;
+        setVcb('');
+        actionsRef.current.chooseTool('rail');
+        event.preventDefault();
       } else if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat && /^[0-9.,*\-=xX]$/.test(event.key)) {
         setVcb((current) => `${current}${event.key}`);
         event.preventDefault();
@@ -2786,8 +2802,11 @@ export default function FloorPlanWorkspace({
     ? blankGridDots(sheetExtent.w, sheetExtent.h, BLANK_SHEET.spacingIn, sheetUnits)
     : { dots: [] as Array<{ x: number; y: number; major: boolean }>, pitch: 0 };
   const scheduleRows = blankMode ? hardwareTotals(objects).slice(0, 20) : [];
-  const scheduleWidth = sheetUnits * 36;
-  const scheduleLeft = -scheduleWidth - sheetUnits * 2;
+  const scheduleWidth = BLANK_SHEET.scheduleWidth;
+  const scheduleLeft = -BLANK_SHEET.scheduleWidth - BLANK_SHEET.scheduleGap;
+  const scheduleTop = -(BLANK_SHEET.originY - BLANK_SHEET.gridHeight - 36); // page y 36 → model
+  const scheduleRowH = BLANK_SHEET.scheduleRowH;
+  const scheduleFont = BLANK_SHEET.scheduleFont;
 
   const eraseHoverId = tool === 'erase' && cursor ? hitTest(cursor)?.id || null : null;
   const activeTool = DRAW_TOOLS.find((item) => item.id === tool);
@@ -2812,7 +2831,7 @@ export default function FloorPlanWorkspace({
     measureReadout = `X ${formatMeasure(dx)}   Y ${formatMeasure(dy)}`;
   } else if (selected?.type === 'rect') {
     measureReadout = `W ${formatMeasure(Number(selected.wIn) || 0)}   D ${formatMeasure(Number(selected.dIn) || 0)}`;
-  } else if (selected?.type === 'rail' && selected.points && selected.points.length >= 2) {
+  } else if ((selected?.type === 'rail' || selected?.type === 'wall') && selected.points && selected.points.length >= 2) {
     let len = 0;
     for (let i = 1; i < selected.points.length; i += 1) {
       len += Math.hypot(
@@ -2821,6 +2840,8 @@ export default function FloorPlanWorkspace({
       );
     }
     measureReadout = `L ${formatMeasure(len / drawScale)}`;
+  } else if (rubber?.kind === 'line') {
+    measureReadout = `L ${formatMeasure(Math.hypot(rubber.current.x - rubber.start.x, rubber.current.y - rubber.start.y) / drawScale)}`;
   } else if (selected?.type === 'mountEdge' && selected.a && selected.b) {
     measureReadout = `L ${formatMeasure(Math.hypot(selected.b.x - selected.a.x, selected.b.y - selected.a.y) / drawScale)}`;
   } else if (cursor && blankMode) {
@@ -2917,31 +2938,57 @@ export default function FloorPlanWorkspace({
                     <rect x={view.x} y={view.y} width={view.w} height={view.h} fill="#e3ebf0" />
                     <rect
                       x={scheduleLeft}
-                      y={-sheetUnits * 4}
-                      width={scheduleWidth + sheetExtent.w + sheetUnits * 8}
-                      height={sheetExtent.h + sheetUnits * 12}
+                      y={Math.min(scheduleTop, -sheetUnits * 4) - 12}
+                      width={scheduleWidth + BLANK_SHEET.scheduleGap + sheetExtent.w + sheetUnits * 8}
+                      height={Math.max(sheetExtent.h, scheduleRowH * 20) - Math.min(scheduleTop, 0) + sheetUnits * 16}
                       fill="#fff"
                     />
                     {Array.from({ length: 20 }, (_, index) => {
-                      const rowH = sheetExtent.h / 20;
-                      const y = index * rowH;
+                      const y = scheduleTop + index * scheduleRowH;
                       const shaded = index % 2 === 0;
                       const line = scheduleRows[index];
                       return (
                         <g key={`sched-${index}`}>
-                          {shaded && <rect x={scheduleLeft + sheetUnits} y={y} width={scheduleWidth - sheetUnits * 2} height={rowH} fill="#f6f9fb" />}
-                          <text x={scheduleLeft + sheetUnits * 2} y={y + rowH * 0.62} fontSize={Math.max(10, sheetUnits * 1.6)} fill="#162f47">
+                          {shaded && (
+                            <rect
+                              x={scheduleLeft + 8}
+                              y={y}
+                              width={scheduleWidth - 16}
+                              height={scheduleRowH}
+                              fill="#f6f9fb"
+                            />
+                          )}
+                          <text
+                            x={scheduleLeft + 16}
+                            y={y + scheduleRowH * 0.62}
+                            fontSize={scheduleFont}
+                            fill="#162f47"
+                          >
                             {line ? `${line.qty}  ${line.code}` : ''}
                           </text>
                         </g>
                       );
                     })}
                     <path
-                      d={`M ${scheduleLeft + sheetUnits} 0 H ${-sheetUnits} V ${sheetExtent.h} H ${scheduleLeft + sheetUnits} Z`}
+                      d={`M ${scheduleLeft + 8} ${scheduleTop} H ${scheduleLeft + scheduleWidth - 8} V ${scheduleTop + scheduleRowH * 20} H ${scheduleLeft + 8} Z`}
                       fill="none"
                       stroke="#8aa1b1"
                       strokeWidth={1.2}
                     />
+                    {Array.from({ length: 21 }, (_, index) => {
+                      const y = scheduleTop + index * scheduleRowH;
+                      return (
+                        <line
+                          key={`sched-rule-${index}`}
+                          x1={scheduleLeft + 8}
+                          y1={y}
+                          x2={scheduleLeft + scheduleWidth - 8}
+                          y2={y}
+                          stroke="#8aa1b1"
+                          strokeWidth={1.2}
+                        />
+                      );
+                    })}
                     {blankDots.dots.map((dot, index) => (
                       <circle
                         key={`dot-${index}`}
@@ -3296,8 +3343,17 @@ export default function FloorPlanWorkspace({
                   </g>
                 )}
                 {rubber && (
-                  rubber.kind === 'mountEdge'
-                    ? <line x1={rubber.start.x} y1={rubber.start.y} x2={rubber.current.x} y2={rubber.current.y} stroke="#ef6c00" strokeWidth={3} />
+                  rubber.kind === 'line' || rubber.kind === 'mountEdge'
+                    ? (
+                      <line
+                        x1={rubber.start.x}
+                        y1={rubber.start.y}
+                        x2={rubber.current.x}
+                        y2={rubber.current.y}
+                        stroke={rubber.kind === 'line' ? PLAN_INK : '#ef6c00'}
+                        strokeWidth={rubber.kind === 'line' ? 2 : 3}
+                      />
+                    )
                     : <rect x={Math.min(rubber.start.x, rubber.current.x)} y={Math.min(rubber.start.y, rubber.current.y)} width={Math.abs(rubber.current.x - rubber.start.x)} height={Math.abs(rubber.current.y - rubber.start.y)} fill="rgba(120,144,156,0.2)" stroke="#546e7a" />
                 )}
                 {previewPost && previewMount && (
