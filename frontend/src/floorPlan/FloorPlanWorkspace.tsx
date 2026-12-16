@@ -3018,7 +3018,7 @@ function PostFields({
           return (
             <Box key={group.label} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               <QtyField value={qty} onChange={(next) => commit(applyGroupQty(rows, group.codes, next))} />
-              <Typography variant="body2">{group.label}</Typography>
+              <BracedCodes codes={group.codes} />
             </Box>
           );
         })}
@@ -3227,8 +3227,12 @@ function HardwarePanel({
                       {post.model ? (
                         <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{post.model}</Typography>
                       ) : null}
-                      {lines.map((line, index) => (
-                        <Typography key={`${line.code}-${index}`} variant="body2">{`${line.qty}  ${line.code}`}</Typography>
+                      {hardwareBlocks(lines).map((block, index) => (
+                        block.kind === 'group' ? (
+                          <BracedCodes key={block.codes.join('|')} codes={block.codes} qty={block.qty} />
+                        ) : (
+                          <Typography key={`${block.code}-${index}`} variant="body2">{`${block.qty}  ${block.code}`}</Typography>
+                        )
                       ))}
                       {!post.model && lines.length === 0 && (
                         <Typography variant="caption" color="text.secondary">No hardware</Typography>
@@ -3251,6 +3255,60 @@ function HardwarePanel({
           </Box>
         );
       })}
+    </Box>
+  );
+}
+
+function hardwareBlocks(lines: Array<{ code: string; qty: number }>) {
+  const used = new Set<number>();
+  const blocks: Array<{ kind: 'group'; qty: number; codes: string[] } | { kind: 'line'; code: string; qty: number }> = [];
+  HARDWARE_GROUPS.forEach((group) => {
+    const indexes = group.codes.map((code) => lines.findIndex((line, index) => !used.has(index) && line.code === code && line.qty > 0));
+    if (indexes.some((index) => index < 0)) return;
+    const qty = lines[indexes[0]].qty;
+    if (!indexes.every((index) => lines[index].qty === qty)) return;
+    indexes.forEach((index) => used.add(index));
+    blocks.push({ kind: 'group', qty, codes: group.codes });
+  });
+  lines.forEach((line, index) => {
+    if (!used.has(index) && line.code && line.qty > 0) blocks.push({ kind: 'line', code: line.code, qty: line.qty });
+  });
+  return blocks;
+}
+
+function GroupBrace() {
+  return (
+    <Box
+      component="svg"
+      viewBox="0 0 18 100"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      sx={{ width: 16, alignSelf: 'stretch', flexShrink: 0, color: 'text.primary' }}
+    >
+      <path
+        d="M14 1 C 8 1, 8 22, 8 36 C 8 46, 2 48, 2 50 C 2 52, 8 54, 8 64 C 8 78, 8 99, 14 99"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.6"
+        vectorEffect="non-scaling-stroke"
+        strokeLinecap="round"
+      />
+    </Box>
+  );
+}
+
+function BracedCodes({ codes, qty }: { codes: string[]; qty?: number }) {
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'stretch', gap: 0.6, my: 0.25 }}>
+      {qty != null && (
+        <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 18, alignSelf: 'center' }}>{qty}</Typography>
+      )}
+      <GroupBrace />
+      <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-evenly' }}>
+        {codes.map((code) => (
+          <Typography key={code} variant="body2" sx={{ lineHeight: 1.35 }}>{code}</Typography>
+        ))}
+      </Box>
     </Box>
   );
 }
