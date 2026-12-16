@@ -1924,10 +1924,15 @@ export default function FloorPlanWorkspace({
     if (!svg) return;
     event.preventDefault();
     const pt = planPoint(event, svg);
-    const factor = event.deltaY > 0 ? 1.12 : 0.88;
+    const pixels = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 800 : event.deltaY;
+    const delta = Math.max(-90, Math.min(90, pixels));
+    const factor = Math.exp(delta * 0.001);
     setView((current) => {
-      const w = current.w * factor;
-      const h = current.h * factor;
+      let w = current.w * factor;
+      if (w < 500) w = 500;
+      if (w > 5600) w = 5600;
+      if (Math.abs(w - current.w) < 0.5) return current;
+      const h = current.h * (w / current.w);
       return {
         w,
         h,
