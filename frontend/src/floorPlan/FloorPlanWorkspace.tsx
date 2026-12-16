@@ -74,6 +74,7 @@ type Tool =
   | 'fitting';
 
 type PageCell = { x: number; y: number; w: number; h: number };
+type AlignGuide = { axis: 'x' | 'y'; at: number; from: number; to: number };
 
 type PlanRecord = {
   id: string;
@@ -269,6 +270,42 @@ function idsInRect(list: PlanObject[], a: Point, b: Point, scale: number | null)
   return ids;
 }
 
+function alignPosts(list: PlanObject[], x: number, y: number, threshold: number, pad: number, ignoreId?: string) {
+  const others = list.filter((obj) => obj.type === 'post' && obj.id !== ignoreId);
+  let nextX = x;
+  let nextY = y;
+  let bestX = threshold + 0.001;
+  let bestY = threshold + 0.001;
+  others.forEach((post) => {
+    const dx = Math.abs((post.x || 0) - x);
+    const dy = Math.abs((post.y || 0) - y);
+    if (dx < bestX) {
+      bestX = dx;
+      nextX = post.x || 0;
+    }
+    if (dy < bestY) {
+      bestY = dy;
+      nextY = post.y || 0;
+    }
+  });
+  const guides: AlignGuide[] = [];
+  const snappedX = bestX <= threshold;
+  const snappedY = bestY <= threshold;
+  if (!snappedX) nextX = x;
+  if (!snappedY) nextY = y;
+  if (snappedX) {
+    const ys = others.filter((post) => Math.abs((post.x || 0) - nextX) < 0.5).map((post) => post.y || 0);
+    ys.push(nextY);
+    guides.push({ axis: 'x', at: nextX, from: Math.min(...ys) - pad, to: Math.max(...ys) + pad });
+  }
+  if (snappedY) {
+    const xs = others.filter((post) => Math.abs((post.y || 0) - nextY) < 0.5).map((post) => post.x || 0);
+    xs.push(nextX);
+    guides.push({ axis: 'y', at: nextY, from: Math.min(...xs) - pad, to: Math.max(...xs) + pad });
+  }
+  return { x: nextX, y: nextY, guides };
+}
+
 function displayHalf(post: PlanObject, scale: number | null) {
   const side = Number(post.footprint?.w);
   if (scale && side > 0) return (side / 2) * scale;
@@ -382,6 +419,8 @@ export default function FloorPlanWorkspace({
   const [selectedPoint, setSelectedPoint] = useState<number | null>(null);
   const [highlight, setHighlight] = useState<string[]>([]);
   const [cursor, setCursor] = useState<Point | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [guides, setGuides] = useState<AlignGuide[]>([]);
   const [railDraft, setRailDraft] = useState<RailDraft | null>(null);
   const [curveStep, setCurveStep] = useState<CurveStep | null>(null);
   const [wallDraft, setWallDraft] = useState<Point[] | null>(null);
@@ -415,6 +454,8 @@ export default function FloorPlanWorkspace({
     index?: number;
     last: Point;
     planLast?: Point;
+    originObject?: Point;
+    anchor?: Point;
     originX?: number;
     originY?: number;
     moved?: boolean;
@@ -663,6 +704,7 @@ export default function FloorPlanWorkspace({
     if (!keepRail) setRailDraft(null);
     setWallDraft(null);
     setRubber(null);
+    setGuides([]);
     setCalPoints([]);
     if (next === 'erase') setSelectedId(null);
     if (next === 'newel') {
@@ -744,10 +786,23 @@ export default function FloorPlanWorkspace({
     }
   }
 
-  function snapped(pt: Point) {
+  function planUnits(pixels: number) {
+    const ctm = svgRef.current?.getScreenCTM();
+    if (ctm && Math.abs(ctm.a) > 0.0001) return pixels / Math.abs(ctm.a);
     const svg = svgRef.current;
-    const radius = svg ? (14 * view.w) / (svg.clientWidth || 1) : 14;
-    return snapPoint(livePlan, pt.x, pt.y, radius) || { x: pt.x, y: pt.y, snap: null };
+    return svg ? (pixels * view.w) / (svg.clientWidth || 1) : pixels;
+  }
+
+  function snapped(pt: Point) {
+    return snapPoint(livePlan, pt.x, pt.y, planUnits(18)) || { x: pt.x, y: pt.y, snap: null };
+  }
+
+  function linedUp(x: number, y: number, ignoreId?: string) {
+    return alignPosts(objectsRef.current, x, y, planUnits(10), planUnits(18), ignoreId);
+  }
+
+  function hideGuides() {
+    setGuides((current) => (current.length ? [] : current));
   }
 
   function finishRail(dropLast: boolean) {
@@ -795,6 +850,7 @@ export default function FloorPlanWorkspace({
   function placePost(pt: Point) {
     const w = Number(postDraft.w);
     const name = nextPostLabel(objectsRef.current);
+    const lined = linedUp(pt.x, pt.y);
     const placed = {
       id: uid(),
       type: 'post',
@@ -803,8 +859,8 @@ export default function FloorPlanWorkspace({
       material: postDraft.material,
       model: postDraft.model,
       mountMode: postDraft.mountMode || 'auto',
-      x: pt.x,
-      y: pt.y,
+      x: lined.x,
+      y: lined.y,
       footprint: { w: w > 0 ? w : null, d: w > 0 ? w : null },
     };
     const next = [...objectsRef.current, placed];
@@ -1041,7 +1097,17 @@ export default function FloorPlanWorkspace({
 
   function flushMove(pt: Point, clientX: number, clientY: number) {
     const drag = dragRef.current;
-    if (tool === 'newel' || tool === 'wall' || tool === 'curve' || tool === 'erase') setCursor(pt);
+    const under = hitTest(pt);
+    const nextHover = under?.type === 'post' ? under.id : null;
+    setHoverId((current) => (current === nextHover ? current : nextHover));
+    const placingPost = tool === 'newel' && drag?.kind !== 'object' && drag?.kind !== 'point' && drag?.kind !== 'pending-move';
+    if (placingPost) {
+      const lined = linedUp(pt.x, pt.y);
+      setCursor({ x: lined.x, y: lined.y });
+      setGuides(lined.guides);
+    } else if (tool === 'wall' || tool === 'curve' || tool === 'erase') {
+      setCursor(pt);
+    }
     if (drag?.kind === 'erase') {
       eraseAt(pt);
       return;
@@ -1065,6 +1131,11 @@ export default function FloorPlanWorkspace({
       drag.moved = true;
       if (drag.kind === 'pending-move' && drag.id) {
         pastRef.current = [...pastRef.current.slice(-39), objectsRef.current];
+        const moving = objectsRef.current.find((obj) => obj.id === drag.id);
+        if (moving?.type === 'post' && drag.planLast) {
+          drag.originObject = { x: moving.x || 0, y: moving.y || 0 };
+          drag.anchor = { x: drag.planLast.x, y: drag.planLast.y };
+        }
         drag.kind = drag.index != null ? 'point' : 'object';
       } else if (drag.kind === 'pending-pan') {
         drag.kind = 'pan';
@@ -1092,6 +1163,18 @@ export default function FloorPlanWorkspace({
       return;
     }
     if (drag.id && drag.planLast && (drag.kind === 'object' || drag.kind === 'point')) {
+      const moving = objectsRef.current.find((obj) => obj.id === drag.id);
+      if (drag.kind === 'object' && moving?.type === 'post' && drag.originObject && drag.anchor) {
+        const rawX = drag.originObject.x + (pt.x - drag.anchor.x);
+        const rawY = drag.originObject.y + (pt.y - drag.anchor.y);
+        const lined = linedUp(rawX, rawY, drag.id);
+        const dx = lined.x - (moving.x || 0);
+        const dy = lined.y - (moving.y || 0);
+        setGuides(lined.guides);
+        if (dx || dy) showObjects(moveFreeGeometry(objectsRef.current, drag.id, dx, dy));
+        return;
+      }
+      hideGuides();
       const dx = pt.x - drag.planLast.x;
       const dy = pt.y - drag.planLast.y;
       drag.planLast = pt;
@@ -1193,6 +1276,7 @@ export default function FloorPlanWorkspace({
       setRubber(null);
     }
     dragRef.current = null;
+    if (tool !== 'newel') setGuides([]);
   }
 
   function onClick(event: React.MouseEvent<SVGSVGElement>) {
@@ -1704,19 +1788,22 @@ export default function FloorPlanWorkspace({
                           stroke={picked ? '#ffe082' : '#0d47a1'}
                           strokeWidth={picked ? 3 : 1.25}
                         />
-                        <text
-                          x={obj.x || 0}
-                          y={(obj.y || 0) - half - 5}
-                          textAnchor="middle"
-                          fontSize={13}
-                          fill="#111"
-                          stroke="#fff"
-                          strokeWidth={3}
-                          paintOrder="stroke"
-                          style={{ pointerEvents: 'none' }}
-                        >
-                          {obj.name || 'Post'}
-                        </text>
+                        <circle cx={obj.x || 0} cy={obj.y || 0} r={Math.max(1.5, half * 0.22)} fill="#0d47a1" style={{ pointerEvents: 'none' }} />
+                        {hoverId === obj.id && (
+                          <text
+                            x={obj.x || 0}
+                            y={(obj.y || 0) - half - 6}
+                            textAnchor="middle"
+                            fontSize={13}
+                            fill="#111"
+                            stroke="#fff"
+                            strokeWidth={3}
+                            paintOrder="stroke"
+                            style={{ pointerEvents: 'none' }}
+                          >
+                            {obj.name || 'Post'}
+                          </text>
+                        )}
                       </g>
                     );
                   }
@@ -1769,6 +1856,31 @@ export default function FloorPlanWorkspace({
                     strokeWidth={2}
                   />
                 )}
+                {guides.map((guide) => (
+                  guide.axis === 'x' ? (
+                    <line
+                      key={`x-${guide.at}`}
+                      x1={guide.at}
+                      y1={guide.from}
+                      x2={guide.at}
+                      y2={guide.to}
+                      stroke="#e91e63"
+                      strokeWidth={Math.max(1, view.w / 900)}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                  ) : (
+                    <line
+                      key={`y-${guide.at}`}
+                      x1={guide.from}
+                      y1={guide.at}
+                      x2={guide.to}
+                      y2={guide.at}
+                      stroke="#e91e63"
+                      strokeWidth={Math.max(1, view.w / 900)}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                  )
+                ))}
                 {marquee && (
                   <rect
                     x={Math.min(marquee.start.x, marquee.current.x)}
@@ -1797,12 +1909,7 @@ export default function FloorPlanWorkspace({
                       fill="rgba(25,118,210,0.2)"
                       stroke="#1976d2"
                     />
-                    <text x={previewPost.x + displayHalf(previewPost, scale) + 6} y={previewPost.y} fontSize={13} fill="#111" stroke="#fff" strokeWidth={3} paintOrder="stroke">
-                      {previewPost.name || 'Post'}
-                      {postDraft.mountMode === 'side' || postDraft.mountMode === 'top'
-                        ? (postDraft.mountMode === 'side' ? ' · Side mount' : ' · Top mount')
-                        : (previewMount.mount === 'side' ? ' · Side mount' : previewMount.mount === 'top' ? ' · Top mount' : ' · Choose mount')}
-                    </text>
+                    <circle cx={previewPost.x} cy={previewPost.y} r={Math.max(1.5, displayHalf(previewPost, scale) * 0.22)} fill="#0d47a1" />
                   </g>
                 )}
                 {calPoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={5} fill="#c62828" />)}
