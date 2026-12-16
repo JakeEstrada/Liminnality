@@ -27,6 +27,13 @@ const floorPlanSchema = new mongoose.Schema(
       type: [mongoose.Schema.Types.Mixed],
       default: [],
     },
+    supplies: {
+      type: [{
+        key: { type: String },
+        qty: { type: Number },
+      }],
+      default: [],
+    },
   },
   { timestamps: true },
 );

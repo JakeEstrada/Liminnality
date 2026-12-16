@@ -89,6 +89,7 @@ type PlanRecord = {
   } | null;
   calibration: { a: Point; b: Point; inches: number } | null;
   objects: PlanObject[];
+  supplies?: Array<{ key: string; qty: number }>;
 };
 
 type DraftPoint = Point & { snap?: { kind?: string; targetId?: string; style?: string; fittingKey?: string; fittingKind?: string } | null };
@@ -111,6 +112,21 @@ type RailDraft = {
 type CurveStep =
   | { phase: 'around'; start: DraftPoint }
   | { phase: 'end'; start: DraftPoint; around: Point };
+
+const HARDWARE_GROUPS: Array<{ label: string; codes: string[] }> = [
+  { label: 'L.B.   .57N   P.W.', codes: ['L.B.', '.57N', 'P.W.'] },
+  { label: 'L.B.   P.W.', codes: ['L.B.', 'P.W.'] },
+  { label: 'R.C.   .5N   R.W.', codes: ['R.C.', '.5N', 'R.W.'] },
+  { label: 'R.D.   R.W.', codes: ['R.D.', 'R.W.'] },
+];
+
+const SHOP_SUPPLIES: Array<{ key: string; label: string }> = [
+  { key: 'wo-plugs', label: 'White oak plugs, all sizes (WO)' },
+  { key: 'torque-heads', label: 'Torque heads' },
+  { key: 'dowels-58', label: 'Dowels (5/8")' },
+  { key: 'glue-stick', label: 'Glue stick' },
+  { key: 'wedges', label: 'Wedges' },
+];
 
 const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
   { id: 'select', label: 'Select', key: 'Space' },
@@ -667,6 +683,7 @@ export default function FloorPlanWorkspace({
   const [rules, setRules] = useState<HardwareRule[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [objects, setObjects] = useState<PlanObject[]>([]);
+  const [supplies, setSupplies] = useState<Array<{ key: string; qty: number }>>([]);
   const [sheetObjects, setSheetObjects] = useState<PlanObject[]>([]);
   const [editStamp, setEditStamp] = useState(0);
   const [calibration, setCalibration] = useState<PlanRecord['calibration']>(null);
@@ -703,6 +720,7 @@ export default function FloorPlanWorkspace({
   const [fittingKind, setFittingKind] = useState('');
   const [view, setView] = useState({ x: -40, y: -40, w: 1400, h: 900 });
   const [bg, setBg] = useState<{ url: string; width: number; height: number; pages: number } | null>(null);
+  const [bgFailed, setBgFailed] = useState(false);
   const [pageCells, setPageCells] = useState<PageCell[]>([]);
   const [calPoints, setCalPoints] = useState<Point[]>([]);
   const [calOpen, setCalOpen] = useState(false);
@@ -774,6 +792,9 @@ export default function FloorPlanWorkspace({
           setCalibration(first.calibration || null);
           setBackground(first.background || null);
           setName(first.name || '');
+          setSupplies(Array.isArray(first.supplies) ? first.supplies : []);
+          setBg(null);
+          setBgFailed(false);
           if (named !== first.objects) {
             setPlans((prev) => prev.map((plan) => (plan.id === first.id ? { ...plan, objects: named } : plan)));
             setDirty(true);
@@ -821,6 +842,7 @@ export default function FloorPlanWorkspace({
           calibration: draft.calibration,
           objects: objectsRef.current,
           background: draft.background,
+          supplies: draft.supplies,
         }));
         if (saveGen.current !== gen) return;
         setPlans((prev) => prev.map((plan) => (plan.id === draft.activeId ? response.data.plan : plan)));
@@ -845,8 +867,9 @@ export default function FloorPlanWorkspace({
     name: '',
     calibration: null as PlanRecord['calibration'],
     background: null as PlanRecord['background'],
+    supplies: [] as Array<{ key: string; qty: number }>,
   });
-  draftRef.current = { dirty, jobId, activeId, name, calibration, background };
+  draftRef.current = { dirty, jobId, activeId, name, calibration, background, supplies };
   useEffect(() => () => {
     const draft = draftRef.current;
     if (!draft.dirty || !draft.jobId || !draft.activeId) return;
@@ -855,6 +878,7 @@ export default function FloorPlanWorkspace({
       calibration: draft.calibration,
       objects: objectsRef.current,
       background: draft.background,
+      supplies: draft.supplies,
     })).catch(() => {});
   }, []);
 
@@ -864,8 +888,11 @@ export default function FloorPlanWorkspace({
     async function loadBackground() {
       if (!jobId || !activeId || !background?.fileId) {
         setBg(null);
+        setBgFailed(false);
         return;
       }
+      setBg(null);
+      setBgFailed(false);
       try {
         const response = await api.get(`/jobs/${jobId}/floor-plans/${activeId}/background`, { responseType: 'blob' });
         if (cancelled) return;
@@ -898,10 +925,16 @@ export default function FloorPlanWorkspace({
               setBg({ url: blobUrl, width: img.naturalWidth, height: img.naturalHeight, pages: 1 });
             }
           };
+          img.onerror = () => {
+            if (!cancelled) setBgFailed(true);
+          };
           img.src = blobUrl;
         }
       } catch {
-        if (!cancelled) setBg(null);
+        if (!cancelled) {
+          setBg(null);
+          setBgFailed(true);
+        }
       }
     }
     loadBackground();
@@ -1018,6 +1051,7 @@ export default function FloorPlanWorkspace({
       calibration,
       objects: objectsRef.current,
       background,
+      supplies,
     }));
     setPlans((prev) => prev.map((plan) => (plan.id === planId ? response.data.plan : plan)));
     setDirty(false);
@@ -1039,6 +1073,9 @@ export default function FloorPlanWorkspace({
     setCalibration(plan.calibration || null);
     setBackground(plan.background || null);
     setName(plan.name || '');
+    setSupplies(Array.isArray(plan.supplies) ? plan.supplies : []);
+    setBg(null);
+    setBgFailed(false);
     setDirty(named !== plan.objects);
     if (named !== plan.objects) setEditStamp((stamp) => stamp + 1);
     setSelectedId(null);
@@ -1929,6 +1966,8 @@ export default function FloorPlanWorkspace({
       const plan = response.data.plan as PlanRecord;
       setPlans((prev) => prev.map((item) => (item.id === plan.id ? plan : item)));
       setBackground(plan.background);
+      setBg(null);
+      setBgFailed(false);
       setDirty(false);
       toast.success('Plan background uploaded');
       if (!fullPage) navigate(floorPlanPagePath(jobId, location.pathname, planId));
@@ -1949,6 +1988,8 @@ export default function FloorPlanWorkspace({
       const plan = response.data.plan as PlanRecord;
       setPlans((prev) => prev.map((item) => (item.id === plan.id ? plan : item)));
       setBackground(plan.background);
+      setBg(null);
+      setBgFailed(false);
       setDirty(false);
       toast.success('That file is the plan background');
     } catch (error) {
@@ -2136,13 +2177,36 @@ export default function FloorPlanWorkspace({
   }
 
   if (!fullPage) {
-    if (loading || plans.length > 0) return <Box sx={{ minHeight: 80 }} />;
+    if (loading) {
+      return (
+        <Box sx={{ minHeight: 220, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <Typography color="text.secondary">Loading floor plan…</Typography>
+        </Box>
+      );
+    }
+    if (!plans.length) {
+      return (
+        <Box sx={{ minHeight: 280, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 1.5 }}>
+          <Typography color="text.secondary">No floor plan uploaded</Typography>
+          <UploadPlanButton onUpload={onUpload} />
+        </Box>
+      );
+    }
     return (
-      <Box sx={{ minHeight: 280, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <UploadPlanButton onUpload={onUpload} />
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
+        {plans.map((plan) => (
+          <PlanDocument
+            key={plan.id}
+            jobId={jobId || ''}
+            plan={plan}
+            onOpen={() => navigate(floorPlanPagePath(jobId || '', location.pathname, plan.id))}
+          />
+        ))}
       </Box>
     );
   }
+
+  const showPieces = !background?.fileId || Boolean(bg) || bgFailed;
 
   const eraseHoverId = tool === 'erase' && cursor ? hitTest(cursor)?.id || null : null;
   const activeTool = DRAW_TOOLS.find((item) => item.id === tool);
@@ -2187,6 +2251,11 @@ export default function FloorPlanWorkspace({
                   onClose={() => setEditingIds([])}
                 />
               )}
+              {background?.fileId && !showPieces && (
+                <Typography sx={{ position: 'absolute', inset: 0, zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff' }}>
+                  Loading plan…
+                </Typography>
+              )}
               <Typography
                 variant="caption"
                 sx={{ position: 'absolute', left: 8, bottom: 8, zIndex: 2, px: 0.75, py: 0.25, borderRadius: 0.5, bgcolor: 'rgba(0,0,0,0.55)', color: '#fff', pointerEvents: 'none' }}
@@ -2224,7 +2293,7 @@ export default function FloorPlanWorkspace({
                 {bg && (
                   <image href={bg.url} x={0} y={0} width={bg.width} height={bg.height} style={{ pointerEvents: 'none' }} />
                 )}
-                {hardwareTotals(objects).map((row, index) => {
+                {showPieces && hardwareTotals(objects).map((row, index) => {
                   const cell = pageCells[index];
                   if (!cell) return null;
                   return (
@@ -2241,7 +2310,7 @@ export default function FloorPlanWorkspace({
                     </text>
                   );
                 })}
-                {edges.map((edge) => (
+                {showPieces && edges.map((edge) => (
                   <line
                     key={edge.id}
                     x1={edge.x1}
@@ -2253,7 +2322,7 @@ export default function FloorPlanWorkspace({
                     strokeLinecap="round"
                   />
                 ))}
-                {objects.map((obj) => {
+                {showPieces && objects.map((obj) => {
                   const eraseHover = eraseHoverId === obj.id;
                   const picked = highlight.includes(obj.id) || selectedId === obj.id;
                   if (obj.type === 'wall' && obj.points) {
@@ -2513,6 +2582,15 @@ export default function FloorPlanWorkspace({
           </Box>
           <HardwarePanel
             posts={objects.filter((obj) => obj.type === 'post' || obj.type === 'rail')}
+            supplies={supplies}
+            onSupply={(key, qty) => {
+              setSupplies((current) => {
+                const next = current.filter((line) => line.key !== key);
+                if (qty > 0) next.push({ key, qty });
+                return next;
+              });
+              markEdit();
+            }}
             selectedId={selectedId}
             onPick={(id) => {
               setHighlight([id]);
@@ -2610,6 +2688,85 @@ export default function FloorPlanWorkspace({
   );
 
   return layout;
+}
+
+function PlanDocument({
+  jobId,
+  plan,
+  onOpen,
+}: {
+  jobId: string;
+  plan: PlanRecord;
+  onOpen: () => void;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!plan.background?.fileId || !jobId) return undefined;
+    let cancelled = false;
+    let blobUrl = '';
+    (async () => {
+      try {
+        const response = await api.get(`/jobs/${jobId}/floor-plans/${plan.id}/background`, { responseType: 'blob' });
+        if (cancelled) return;
+        const blob: Blob = response.data;
+        if (blob.type === 'application/pdf') {
+          const data = new Uint8Array(await blob.arrayBuffer());
+          const pdf = await pdfjs.getDocument({ data }).promise;
+          if (cancelled) return;
+          const page = await pdf.getPage(Math.min((plan.background?.page || 0) + 1, pdf.numPages));
+          const viewport = page.getViewport({ scale: 0.7 });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.floor(viewport.width);
+          canvas.height = Math.floor(viewport.height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          if (!cancelled) setUrl(canvas.toDataURL('image/jpeg', 0.72));
+        } else {
+          blobUrl = URL.createObjectURL(blob);
+          if (!cancelled) setUrl(blobUrl);
+        }
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [jobId, plan.id, plan.background?.fileId, plan.background?.page]);
+  const hasFile = Boolean(plan.background?.fileId);
+  return (
+    <Box
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') onOpen();
+      }}
+      sx={{
+        width: 280,
+        cursor: 'pointer',
+        border: '1px solid',
+        borderColor: 'divider',
+        borderRadius: 1,
+        overflow: 'hidden',
+        bgcolor: 'background.paper',
+      }}
+    >
+      <Box sx={{ height: 200, bgcolor: '#f7f7f7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        {url ? (
+          <Box component="img" src={url} alt={plan.name || 'Floor plan'} sx={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+        ) : (
+          <Typography variant="body2" color="text.secondary" sx={{ px: 2, textAlign: 'center' }}>
+            {hasFile && !failed ? 'Loading plan…' : 'No document uploaded'}
+          </Typography>
+        )}
+      </Box>
+      <Typography sx={{ px: 1.25, py: 1, fontWeight: 700 }}>{plan.name || 'Floor plan'}</Typography>
+    </Box>
+  );
 }
 
 function UploadPlanButton({ onUpload }: { onUpload: (file: File | null) => void }) {
@@ -2796,37 +2953,44 @@ function PostFields({
         />
       )}
       <Typography variant="subtitle2" sx={{ mt: 1.5, mb: 1 }}>Hardware</Typography>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mb: 1.5 }}>
+        {HARDWARE_GROUPS.map((group) => {
+          const qty = groupQuantity(rows, group.codes);
+          return (
+            <Box key={group.label} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <QtyArrows value={qty} onChange={(next) => commit(applyGroupQty(rows, group.codes, next))} />
+              <Typography variant="body2">{group.label}</Typography>
+            </Box>
+          );
+        })}
+      </Box>
       <Box sx={{ border: '1px solid #111' }}>
         {rows.map((row, index) => (
-          <Box key={`${post.id}-${index}`} sx={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid #111', minHeight: 40 }}>
-            <TextField
-              select
-              size="small"
-              value={row.qty}
-              onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, qty: Number(event.target.value) } : item)))}
-              variant="standard"
-              sx={{ width: 56, px: 1 }}
-            >
-              {Array.from({ length: 20 }, (_, count) => (
-                <MenuItem key={count + 1} value={count + 1}>{count + 1}</MenuItem>
-              ))}
-            </TextField>
-            <TextField
-              select
-              size="small"
-              value={row.code}
-              onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, code: event.target.value } : item)))}
-              variant="standard"
-              sx={{ flex: 1, px: 1 }}
-              SelectProps={{ renderValue: (value) => (value ? String(value) : 'Key') }}
-            >
-              <MenuItem value="">Key</MenuItem>
-              {HARDWARE_KEYS.map((item) => (
-                <MenuItem key={item.code} value={item.code}>{item.code} · {item.description}</MenuItem>
-              ))}
-            </TextField>
-            <Button size="small" onClick={() => commit(rows.filter((_, itemIndex) => itemIndex !== index))} sx={{ minWidth: 32 }}>×</Button>
-          </Box>
+          groupedCode(row.code) ? null : (
+            <Box key={`${post.id}-${index}`} sx={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid #111', minHeight: 40 }}>
+              <QtyArrows
+                value={row.qty}
+                onChange={(next) => commit(next > 0
+                  ? rows.map((item, itemIndex) => (itemIndex === index ? { ...item, qty: next } : item))
+                  : rows.filter((_, itemIndex) => itemIndex !== index))}
+              />
+              <TextField
+                select
+                size="small"
+                value={row.code}
+                onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, code: event.target.value } : item)))}
+                variant="standard"
+                sx={{ flex: 1, px: 1 }}
+                SelectProps={{ renderValue: (value) => (value ? String(value) : 'Key') }}
+              >
+                <MenuItem value="">Key</MenuItem>
+                {HARDWARE_KEYS.map((item) => (
+                  <MenuItem key={item.code} value={item.code}>{item.code} · {item.description}</MenuItem>
+                ))}
+              </TextField>
+              <Button size="small" onClick={() => commit(rows.filter((_, itemIndex) => itemIndex !== index))} sx={{ minWidth: 32 }}>×</Button>
+            </Box>
+          )
         ))}
         <Button fullWidth onClick={() => commit([...rows, { code: '', qty: 1 }])} sx={{ borderRadius: 0, justifyContent: 'flex-start', px: 1.5 }}>
           +
@@ -2950,10 +3114,14 @@ function PostObjectCard({
 
 function HardwarePanel({
   posts,
+  supplies,
+  onSupply,
   selectedId,
   onPick,
 }: {
   posts: PlanObject[];
+  supplies: Array<{ key: string; qty: number }>;
+  onSupply: (key: string, qty: number) => void;
   selectedId: string | null;
   onPick: (id: string) => void;
 }) {
@@ -2989,6 +3157,62 @@ function HardwarePanel({
           </Box>
         );
       })}
+      <Typography variant="subtitle2" sx={{ fontWeight: 700, mt: 2 }}>Shop</Typography>
+      {SHOP_SUPPLIES.map((item) => {
+        const qty = supplies.find((line) => line.key === item.key)?.qty || 0;
+        return (
+          <Box key={item.key} sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
+            <QtyArrows value={qty} allowType onChange={(next) => onSupply(item.key, next)} />
+            <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>{item.label}</Typography>
+          </Box>
+        );
+      })}
+    </Box>
+  );
+}
+
+function groupQuantity(rows: Array<{ code: string; qty: number }>, codes: string[]) {
+  const counts = codes.map((code) => rows.reduce((sum, row) => (row.code === code ? sum + (row.qty || 0) : sum), 0));
+  return counts.every((count) => count === counts[0]) ? counts[0] : Math.min(...counts);
+}
+
+function applyGroupQty(rows: Array<{ code: string; qty: number }>, codes: string[], qty: number) {
+  const rest = rows.filter((row) => !codes.includes(row.code));
+  if (qty <= 0) return rest;
+  return [...rest, ...codes.map((code) => ({ code, qty }))];
+}
+
+function groupedCode(code: string) {
+  return HARDWARE_GROUPS.some((group) => group.codes.includes(code));
+}
+
+function QtyArrows({
+  value,
+  onChange,
+  allowType = false,
+}: {
+  value: number;
+  onChange: (next: number) => void;
+  allowType?: boolean;
+}) {
+  const next = (qty: number) => onChange(Math.max(0, Math.min(9999, qty)));
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+      <Button size="small" aria-label="Decrease" onClick={() => next(value - 1)} sx={{ minWidth: 28, px: 0, lineHeight: 1 }}>↓</Button>
+      {allowType ? (
+        <TextField
+          value={String(value)}
+          onChange={(event) => {
+            const digits = event.target.value.replace(/[^\d]/g, '');
+            next(digits ? Number(digits) : 0);
+          }}
+          variant="standard"
+          inputProps={{ inputMode: 'numeric', 'aria-label': 'Quantity', style: { textAlign: 'center', width: 36 } }}
+        />
+      ) : (
+        <Typography variant="body2" sx={{ minWidth: 24, textAlign: 'center' }}>{value}</Typography>
+      )}
+      <Button size="small" aria-label="Increase" onClick={() => next(value + 1)} sx={{ minWidth: 28, px: 0, lineHeight: 1 }}>↑</Button>
     </Box>
   );
 }

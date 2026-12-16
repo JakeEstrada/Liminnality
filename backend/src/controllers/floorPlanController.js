@@ -203,6 +203,19 @@ function sanitizeBackground(raw) {
   };
 }
 
+const SUPPLY_KEYS = new Set(['wo-plugs', 'torque-heads', 'dowels-58', 'glue-stick', 'wedges']);
+
+function sanitizeSupplies(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 20).map((line) => {
+    const key = String(line?.key || '');
+    if (!SUPPLY_KEYS.has(key)) return null;
+    const qty = Math.floor(finite(line?.qty) || 0);
+    if (!(qty > 0)) return null;
+    return { key, qty: Math.min(9999, qty) };
+  }).filter(Boolean);
+}
+
 function serializePlan(plan) {
   const doc = plan.toObject ? plan.toObject() : plan;
   return {
@@ -212,6 +225,7 @@ function serializePlan(plan) {
     background: doc.background || null,
     calibration: doc.calibration || null,
     objects: doc.objects || [],
+    supplies: doc.supplies || [],
     updatedAt: doc.updatedAt,
   };
 }
@@ -315,6 +329,7 @@ async function createPlan(req, res) {
       background: null,
       calibration: null,
       objects: [],
+      supplies: [],
     });
     res.status(201).json({ plan: serializePlan(plan) });
   } catch (error) {
@@ -342,6 +357,10 @@ async function updatePlan(req, res) {
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'objects')) {
       plan.objects = sanitizeObjects(req.body.objects);
       plan.markModified('objects');
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'supplies')) {
+      plan.supplies = sanitizeSupplies(req.body.supplies);
+      plan.markModified('supplies');
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'background')) {
       const background = sanitizeBackground(req.body.background);
