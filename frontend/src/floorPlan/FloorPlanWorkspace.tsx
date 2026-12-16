@@ -134,7 +134,7 @@ const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
   { id: 'scale', label: 'Scale', key: 'S' },
   { id: 'erase', label: 'Eraser', key: 'E' },
   { id: 'rail', label: 'Line', key: 'L' },
-  { id: 'newel', label: 'Post', key: 'R' },
+  { id: 'newel', label: 'Newel', key: 'R' },
   { id: 'curve', label: 'Curve', key: 'C' },
   { id: 'wall', label: 'Wall' },
   { id: 'landing', label: 'Landing' },
@@ -161,15 +161,31 @@ function uid() {
   return crypto.randomUUID();
 }
 
+function autoPostNumber(name: string) {
+  const letter = name.match(/^Post ([A-Z])$/);
+  if (letter) return letter[1].charCodeAt(0) - 64;
+  const digits = name.match(/^Post (\d+)$/);
+  return digits ? Number(digits[1]) : null;
+}
+
+function takeNewelName(used: Set<string>, prefer: number | null) {
+  if (prefer && prefer > 0 && !used.has(`Newel ${prefer}`)) {
+    const label = `Newel ${prefer}`;
+    used.add(label);
+    return label;
+  }
+  let number = 1;
+  while (used.has(`Newel ${number}`)) number += 1;
+  const label = `Newel ${number}`;
+  used.add(label);
+  return label;
+}
+
 function nextPostLabel(objects: PlanObject[]) {
   const used = new Set(
     objects.filter((obj) => obj.type === 'post').map((obj) => (obj.name || '').trim()),
   );
-  for (let index = 0; index < 26; index += 1) {
-    const label = `Post ${String.fromCharCode(65 + index)}`;
-    if (!used.has(label)) return label;
-  }
-  return `Post ${used.size + 1}`;
+  return takeNewelName(used, null);
 }
 
 function nextRailLabel(objects: PlanObject[]) {
@@ -206,22 +222,14 @@ function withPostNames(objects: PlanObject[]) {
   const next = objects.map((obj) => {
     if (obj.type !== 'post') return obj;
     const current = (obj.name || '').trim();
-    if (current && !used.has(current)) {
+    const prefer = autoPostNumber(current);
+    if (current && prefer == null && !used.has(current)) {
       used.add(current);
       return obj;
     }
-    changed = true;
-    let label = '';
-    for (let index = 0; index < 26; index += 1) {
-      const candidate = `Post ${String.fromCharCode(65 + index)}`;
-      if (!used.has(candidate)) {
-        label = candidate;
-        break;
-      }
-    }
-    if (!label) label = `Post ${used.size + 1}`;
-    used.add(label);
-    return { ...obj, name: label };
+    const label = takeNewelName(used, prefer);
+    if (label !== current) changed = true;
+    return label === current ? obj : { ...obj, name: label };
   });
   return changed ? next : objects;
 }
@@ -254,9 +262,8 @@ function withPieceNames(objects: PlanObject[]) {
 }
 
 function pieceSort(obj: PlanObject) {
-  if (obj.type === 'post') return 0;
-  const number = Number(String(obj.name || '').replace(/\D/g, ''));
-  return 1000 + (Number.isFinite(number) ? number : 0);
+  const number = Number(String(obj.name || '').match(/(\d+)/)?.[1] || 0);
+  return (obj.type === 'post' ? 0 : 1000) + (Number.isFinite(number) ? number : 0);
 }
 
 function pointInPoly(pt: Point, corners: Point[]) {
@@ -709,7 +716,7 @@ export default function FloorPlanWorkspace({
   const [wallDraft, setWallDraft] = useState<Point[] | null>(null);
   const [rubber, setRubber] = useState<{ kind: Tool; start: Point; current: Point } | null>(null);
   const [postDraft, setPostDraft] = useState({
-    name: 'Post A',
+    name: 'Newel 1',
     kind: 'newel',
     material: 'wood',
     model: '',
@@ -1303,7 +1310,7 @@ export default function FloorPlanWorkspace({
     const half = displayHalf(post, scale);
     const x = post.x || 0;
     const y = post.y || 0;
-    const labelHalf = Math.min(42, String(post.name || 'Post').length * 3.6);
+    const labelHalf = Math.min(42, String(post.name || 'Newel').length * 3.6);
     const reach = Math.max(half, labelHalf);
     return pt.x >= x - reach - pad
       && pt.x <= x + reach + pad
@@ -2410,7 +2417,7 @@ export default function FloorPlanWorkspace({
                             paintOrder="stroke"
                             style={{ pointerEvents: 'none' }}
                           >
-                            {obj.name || 'Post'}
+                            {obj.name || 'Newel'}
                           </text>
                         )}
                       </g>
@@ -2939,7 +2946,7 @@ function PostFields({
   }
   return (
     <Box sx={{ mb: 2.5 }}>
-      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>{post.name || (post.type === 'rail' ? 'Rail' : 'Post')}</Typography>
+      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>{post.name || (post.type === 'rail' ? 'Rail' : 'Newel')}</Typography>
       {post.type !== 'rail' && (
         <TextField
           autoFocus={autoFocus}
@@ -2958,7 +2965,7 @@ function PostFields({
           const qty = groupQuantity(rows, group.codes);
           return (
             <Box key={group.label} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <QtyArrows value={qty} onChange={(next) => commit(applyGroupQty(rows, group.codes, next))} />
+              <QtyField value={qty} onChange={(next) => commit(applyGroupQty(rows, group.codes, next))} />
               <Typography variant="body2">{group.label}</Typography>
             </Box>
           );
@@ -2968,7 +2975,7 @@ function PostFields({
         {rows.map((row, index) => (
           groupedCode(row.code) ? null : (
             <Box key={`${post.id}-${index}`} sx={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid #111', minHeight: 40 }}>
-              <QtyArrows
+              <QtyField
                 value={row.qty}
                 onChange={(next) => commit(next > 0
                   ? rows.map((item, itemIndex) => (itemIndex === index ? { ...item, qty: next } : item))
@@ -3013,7 +3020,7 @@ function PostComposition({
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle>{
         posts.length > 1
-          ? (posts.every((item) => item.type === 'rail') ? 'Rails' : posts.every((item) => item.type === 'post') ? 'Posts' : 'Hardware')
+          ? (posts.every((item) => item.type === 'rail') ? 'Rails' : posts.every((item) => item.type === 'post') ? 'Newels' : 'Hardware')
           : (posts[0]?.name || 'Hardware')
       }</DialogTitle>
       <DialogContent>
@@ -3125,45 +3132,70 @@ function HardwarePanel({
   selectedId: string | null;
   onPick: (id: string) => void;
 }) {
+  const [openIds, setOpenIds] = useState<string[]>([]);
+  const ordered = [...posts].sort((a, b) => pieceSort(a) - pieceSort(b) || (a.name || '').localeCompare(b.name || ''));
+  const newels = ordered.filter((obj) => obj.type === 'post');
+  const rails = ordered.filter((obj) => obj.type === 'rail');
+  function toggle(id: string) {
+    setOpenIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+    onPick(id);
+  }
   return (
     <Box sx={{ width: { xs: '100%', md: 280 }, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
       <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Hardware sheet</Typography>
-      {posts.length === 0 && <Typography variant="body2" sx={{ mt: 1 }}>No posts or rails yet.</Typography>}
-      {[...posts].sort((a, b) => pieceSort(a) - pieceSort(b) || (a.name || '').localeCompare(b.name || '')).map((post) => {
-        const lines = (post.hardware || []).filter((line) => line.qty > 0 && line.code);
-        const picked = post.id === selectedId;
-        return (
-          <Box
-            key={post.id}
-            onClick={() => onPick(post.id)}
-            sx={{
-              mt: 1.25,
-              px: 1,
-              py: 0.75,
-              cursor: 'pointer',
-              borderRadius: 1,
-              bgcolor: picked ? 'rgba(255,224,130,0.28)' : 'transparent',
-              border: '1px solid',
-              borderColor: picked ? '#f9a825' : 'divider',
-            }}
-          >
-            <Typography variant="body2" sx={{ fontWeight: 700 }}>{post.name || 'Post'}</Typography>
-            {post.model ? (
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{post.model}</Typography>
-            ) : null}
-            {lines.map((line, index) => (
-              <Typography key={`${line.code}-${index}`} variant="body2">{`${line.qty}  ${line.code}`}</Typography>
-            ))}
+      {posts.length === 0 && <Typography variant="body2" sx={{ mt: 1 }}>No newels or rails yet.</Typography>}
+      {[{ title: 'Newels', items: newels }, { title: 'Rails', items: rails }].map((section) => (
+        section.items.length ? (
+          <Box key={section.title} sx={{ mt: 1.5 }}>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>{section.title}</Typography>
+            {section.items.map((post) => {
+              const lines = (post.hardware || []).filter((line) => line.qty > 0 && line.code);
+              const open = openIds.includes(post.id);
+              const picked = post.id === selectedId;
+              return (
+                <Box key={post.id} sx={{ mt: 0.5 }}>
+                  <Box
+                    onClick={() => toggle(post.id)}
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 0.75,
+                      px: 0.75,
+                      py: 0.4,
+                      cursor: 'pointer',
+                      borderRadius: 0.75,
+                      bgcolor: picked ? 'rgba(255,224,130,0.28)' : 'transparent',
+                    }}
+                  >
+                    <Typography variant="body2" sx={{ width: 12, color: 'text.secondary', lineHeight: 1 }}>{open ? '▾' : '▸'}</Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700 }}>{post.name || (post.type === 'rail' ? 'Rail' : 'Newel')}</Typography>
+                  </Box>
+                  {open && (
+                    <Box sx={{ pl: 2.75, pb: 0.5 }}>
+                      {post.model ? (
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{post.model}</Typography>
+                      ) : null}
+                      {lines.map((line, index) => (
+                        <Typography key={`${line.code}-${index}`} variant="body2">{`${line.qty}  ${line.code}`}</Typography>
+                      ))}
+                      {!post.model && lines.length === 0 && (
+                        <Typography variant="caption" color="text.secondary">No hardware</Typography>
+                      )}
+                    </Box>
+                  )}
+                </Box>
+              );
+            })}
           </Box>
-        );
-      })}
+        ) : null
+      ))}
       <Typography variant="subtitle2" sx={{ fontWeight: 700, mt: 2 }}>Shop</Typography>
       {SHOP_SUPPLIES.map((item) => {
         const qty = supplies.find((line) => line.key === item.key)?.qty || 0;
         return (
-          <Box key={item.key} sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
-            <QtyArrows value={qty} allowType onChange={(next) => onSupply(item.key, next)} />
-            <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>{item.label}</Typography>
+          <Box key={item.key} sx={{ mt: 1.25 }}>
+            <Typography variant="body2" sx={{ mb: 0.5 }}>{item.label}</Typography>
+            <QtyField value={qty} onChange={(next) => onSupply(item.key, next)} />
           </Box>
         );
       })}
@@ -3186,33 +3218,60 @@ function groupedCode(code: string) {
   return HARDWARE_GROUPS.some((group) => group.codes.includes(code));
 }
 
-function QtyArrows({
+function QtyField({
   value,
   onChange,
-  allowType = false,
 }: {
   value: number;
   onChange: (next: number) => void;
-  allowType?: boolean;
 }) {
-  const next = (qty: number) => onChange(Math.max(0, Math.min(9999, qty)));
+  const setQty = (qty: number) => onChange(Math.max(0, Math.min(9999, qty)));
+  const spin = {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flex: 1,
+    width: 28,
+    border: 0,
+    p: 0,
+    cursor: 'pointer',
+    color: 'text.secondary',
+    bgcolor: 'transparent',
+    '&:hover': { bgcolor: 'action.hover', color: 'text.primary' },
+  };
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-      <Button size="small" aria-label="Decrease" onClick={() => next(value - 1)} sx={{ minWidth: 28, px: 0, lineHeight: 1 }}>↓</Button>
-      {allowType ? (
-        <TextField
-          value={String(value)}
-          onChange={(event) => {
-            const digits = event.target.value.replace(/[^\d]/g, '');
-            next(digits ? Number(digits) : 0);
-          }}
-          variant="standard"
-          inputProps={{ inputMode: 'numeric', 'aria-label': 'Quantity', style: { textAlign: 'center', width: 36 } }}
-        />
-      ) : (
-        <Typography variant="body2" sx={{ minWidth: 24, textAlign: 'center' }}>{value}</Typography>
-      )}
-      <Button size="small" aria-label="Increase" onClick={() => next(value + 1)} sx={{ minWidth: 28, px: 0, lineHeight: 1 }}>↑</Button>
+    <Box sx={{ display: 'inline-flex', alignItems: 'stretch', height: 36, border: '1px solid', borderColor: 'divider', borderRadius: '4px', overflow: 'hidden', bgcolor: 'background.paper', flexShrink: 0 }}>
+      <Box sx={{ px: 1.25, display: 'flex', alignItems: 'center', borderRight: '1px solid', borderColor: 'divider', fontSize: 14 }}>
+        Qty
+      </Box>
+      <Box
+        component="input"
+        value={String(value)}
+        aria-label="Quantity"
+        inputMode="numeric"
+        onChange={(event) => {
+          const digits = event.target.value.replace(/[^\d]/g, '');
+          setQty(digits ? Number(digits) : 0);
+        }}
+        sx={{
+          width: 44,
+          border: 0,
+          outline: 0,
+          bgcolor: 'transparent',
+          color: 'inherit',
+          font: 'inherit',
+          fontSize: 14,
+          px: 1,
+        }}
+      />
+      <Box sx={{ display: 'flex', flexDirection: 'column', width: 28, borderLeft: '1px solid', borderColor: 'divider' }}>
+        <Box component="button" type="button" aria-label="Increase" onClick={() => setQty(value + 1)} sx={spin}>
+          <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 7 L6 1.5 L11 7" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
+        </Box>
+        <Box component="button" type="button" aria-label="Decrease" onClick={() => setQty(value - 1)} sx={{ ...spin, borderTop: '1px solid', borderColor: 'divider' }}>
+          <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1 L6 6.5 L11 1" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
+        </Box>
+      </Box>
     </Box>
   );
 }
