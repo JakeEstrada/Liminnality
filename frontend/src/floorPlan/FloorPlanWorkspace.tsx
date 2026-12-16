@@ -311,6 +311,8 @@ function alignPosts(list: PlanObject[], x: number, y: number, threshold: number,
   return { x: nextX, y: nextY, guides };
 }
 
+const PLAN_INK = '#3a3d46';
+
 function postEdgePoint(post: PlanObject, half: number, toward: Point) {
   const cx = post.x || 0;
   const cy = post.y || 0;
@@ -321,6 +323,85 @@ function postEdgePoint(post: PlanObject, half: number, toward: Point) {
   if (ax < 1e-6 && ay < 1e-6) return { x: cx + half, y: cy };
   const t = half / Math.max(ax, ay);
   return { x: cx + dx * t, y: cy + dy * t };
+}
+
+function lockDirection(start: Point, cursor: Point, objects: PlanObject[]) {
+  const vx = cursor.x - start.x;
+  const vy = cursor.y - start.y;
+  const len = Math.hypot(vx, vy);
+  if (len < 1) return null;
+  const candidates: Point[] = [];
+  objects.forEach((obj) => {
+    if (obj.type !== 'rail' || !obj.points || obj.points.length < 2) return;
+    const a = obj.points[0];
+    const b = obj.points[obj.points.length - 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) return;
+    candidates.push({ x: dx / dist, y: dy / dist });
+    candidates.push({ x: -dy / dist, y: dx / dist });
+  });
+  if (!candidates.length) candidates.push({ x: 1, y: 0 }, { x: 0, y: 1 });
+  let best = candidates[0];
+  let bestDot = -1;
+  candidates.forEach((dir) => {
+    const dot = Math.abs((vx * dir.x + vy * dir.y) / len);
+    if (dot > bestDot) {
+      bestDot = dot;
+      const sign = vx * dir.x + vy * dir.y >= 0 ? 1 : -1;
+      best = { x: dir.x * sign, y: dir.y * sign };
+    }
+  });
+  return best;
+}
+
+function entryOnSquare(start: Point, dir: Point, cx: number, cy: number, half: number) {
+  let tMin = -Infinity;
+  let tMax = Infinity;
+  const bounds: Array<[number, number, number]> = [
+    [dir.x, cx - half - start.x, cx + half - start.x],
+    [dir.y, cy - half - start.y, cy + half - start.y],
+  ];
+  bounds.forEach(([delta, min, max]) => {
+    if (Math.abs(delta) < 1e-8) {
+      if (0 < min || 0 > max) tMin = Infinity;
+      return;
+    }
+    let t1 = min / delta;
+    let t2 = max / delta;
+    if (t1 > t2) {
+      const swap = t1;
+      t1 = t2;
+      t2 = swap;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+  });
+  if (!(tMin > 4) || tMin > tMax) return null;
+  return { x: start.x + dir.x * tMin, y: start.y + dir.y * tMin, t: tMin };
+}
+
+function paintEnds(points: DraftPoint[], thickness: number, objects: PlanObject[], selfId?: string) {
+  if (points.length < 2) return points;
+  const extra = thickness / 2;
+  const next = points.map((point) => ({ ...point }));
+  [0, next.length - 1].forEach((index) => {
+    const point = points[index];
+    if (point.snap?.kind === 'post' && point.snap.targetId) return;
+    const joined = objects.some((obj) => (
+      obj.id !== selfId
+      && obj.type === 'rail'
+      && (obj.points || []).some((other) => Math.hypot(other.x - point.x, other.y - point.y) < 2)
+    ));
+    if (!joined) return;
+    const neighbor = points[index === 0 ? 1 : points.length - 2];
+    const dx = point.x - neighbor.x;
+    const dy = point.y - neighbor.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    next[index] = { ...next[index], x: point.x + (dx / dist) * extra, y: point.y + (dy / dist) * extra };
+  });
+  return next;
 }
 
 function displayHalf(post: PlanObject, scale: number | null) {
@@ -559,6 +640,7 @@ export default function FloorPlanWorkspace({
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [guides, setGuides] = useState<AlignGuide[]>([]);
   const [railDraft, setRailDraft] = useState<RailDraft | null>(null);
+  const [railLockGuide, setRailLockGuide] = useState<{ a: Point; b: Point } | null>(null);
   const [curveStep, setCurveStep] = useState<CurveStep | null>(null);
   const [wallDraft, setWallDraft] = useState<Point[] | null>(null);
   const [rubber, setRubber] = useState<{ kind: Tool; start: Point; current: Point } | null>(null);
@@ -587,6 +669,9 @@ export default function FloorPlanWorkspace({
   const pastRef = useRef<PlanObject[][]>([]);
   const copyModeRef = useRef(false);
   const copyTapRef = useRef(false);
+  const shiftRef = useRef(false);
+  const railContinueRef = useRef<Point | null>(null);
+  const lastPointerRef = useRef<Point | null>(null);
   copyModeRef.current = copyMode;
   const dragRef = useRef<{
     kind: string;
@@ -844,7 +929,11 @@ export default function FloorPlanWorkspace({
     const keepRail = (tool === 'rail' || tool === 'curve') && (next === 'rail' || next === 'curve');
     setTool(next);
     if (next !== 'move') setCopyMode(false);
-    if (!keepRail) setRailDraft(null);
+    if (!keepRail) {
+      setRailDraft(null);
+      setRailLockGuide(null);
+      railContinueRef.current = null;
+    }
     setWallDraft(null);
     setRubber(null);
     setGuides([]);
@@ -909,6 +998,8 @@ export default function FloorPlanWorkspace({
     setSelectedPoint(null);
     pastRef.current = [];
     setRailDraft(null);
+    setRailLockGuide(null);
+    railContinueRef.current = null;
     setCurveStep(null);
     setWallDraft(null);
   }
@@ -938,27 +1029,61 @@ export default function FloorPlanWorkspace({
 
   function nearestPost(pt: Point) {
     let best: { post: PlanObject; half: number; distance: number } | null = null;
-    const limit = planUnits(28);
+    const pad = planUnits(22);
     objectsRef.current.forEach((obj) => {
       if (obj.type !== 'post') return;
       const half = displayHalf(obj, scale);
-      const dx = Math.max(Math.abs(pt.x - (obj.x || 0)) - half, 0);
-      const dy = Math.max(Math.abs(pt.y - (obj.y || 0)) - half, 0);
-      const distance = Math.hypot(dx, dy);
-      if (distance <= limit && (!best || distance < best.distance)) best = { post: obj, half, distance };
+      const distance = Math.hypot(pt.x - (obj.x || 0), pt.y - (obj.y || 0));
+      if (distance <= half + pad && (!best || distance < best.distance)) best = { post: obj, half, distance };
     });
     return best;
+  }
+
+  function nearestRailEnd(pt: Point) {
+    let best: Point | null = null;
+    let bestDistance = planUnits(16);
+    objectsRef.current.forEach((obj) => {
+      if (obj.type !== 'rail' || !obj.points || obj.points.length < 2) return;
+      [obj.points[0], obj.points[obj.points.length - 1]].forEach((point) => {
+        const distance = Math.hypot(pt.x - point.x, pt.y - point.y);
+        if (distance <= bestDistance) {
+          bestDistance = distance;
+          best = { x: point.x, y: point.y };
+        }
+      });
+    });
+    return best;
+  }
+
+  function edgeDraft(post: PlanObject, half: number, toward: Point): DraftPoint {
+    const edge = postEdgePoint(post, half, toward);
+    return {
+      x: edge.x,
+      y: edge.y,
+      snap: { kind: 'post', targetId: post.id, style: 'terminates', fittingKey: '', fittingKind: '' },
+    };
   }
 
   function snapRailEnd(pt: Point, toward: Point): DraftPoint {
     const near = nearestPost(pt);
     if (!near) return { x: pt.x, y: pt.y, snap: null };
-    const edge = postEdgePoint(near.post, near.half, toward);
-    return {
-      x: edge.x,
-      y: edge.y,
-      snap: { kind: 'post', targetId: near.post.id, style: 'terminates', fittingKey: '', fittingKind: '' },
-    };
+    const other = nearestPost(toward);
+    const aim = other ? { x: other.post.x || 0, y: other.post.y || 0 } : toward;
+    return edgeDraft(near.post, near.half, aim);
+  }
+
+  function postOnLock(start: Point, dir: Point, cursor: Point) {
+    const cursorT = (cursor.x - start.x) * dir.x + (cursor.y - start.y) * dir.y;
+    let best: { x: number; y: number; t: number; post: PlanObject } | null = null;
+    objectsRef.current.forEach((obj) => {
+      if (obj.type !== 'post') return;
+      const half = displayHalf(obj, scale);
+      if (Math.hypot((obj.x || 0) - start.x, (obj.y || 0) - start.y) <= half + 1) return;
+      const hit = entryOnSquare(start, dir, obj.x || 0, obj.y || 0, half);
+      if (!hit || Math.abs(hit.t - cursorT) > half + planUnits(36)) return;
+      if (!best || Math.abs(hit.t - cursorT) < Math.abs(best.t - cursorT)) best = { ...hit, post: obj };
+    });
+    return best;
   }
 
   function railBetween(rawStart: Point, rawEnd: Point) {
@@ -1019,6 +1144,7 @@ export default function FloorPlanWorkspace({
       ]);
     }
     setRailDraft(null);
+    setRailLockGuide(null);
     setCurveStep(null);
   }
 
@@ -1208,11 +1334,16 @@ export default function FloorPlanWorkspace({
       return;
     }
     if (tool === 'rail' && !railRef.current) {
+      const continued = railContinueRef.current;
+      railContinueRef.current = null;
+      const near = continued ? null : nearestPost(pt);
+      const joint = near || continued ? null : nearestRailEnd(pt);
+      const origin = continued || (near ? { x: near.post.x || 0, y: near.post.y || 0 } : (joint || pt));
       const draft: RailDraft = {
-        rawStart: { x: pt.x, y: pt.y },
-        points: [{ x: pt.x, y: pt.y }],
+        rawStart: { x: origin.x, y: origin.y },
+        points: [{ x: origin.x, y: origin.y }],
         segments: [],
-        preview: { x: pt.x, y: pt.y },
+        preview: { x: origin.x, y: origin.y },
         dragging: true,
       };
       railRef.current = draft;
@@ -1307,10 +1438,60 @@ export default function FloorPlanWorkspace({
     setObjects(next);
   }
 
+  function updateRailDraft(pt: Point) {
+    const draft = railRef.current;
+    if (!draft?.rawStart) return null;
+    const rawStart = draft.rawStart;
+    let aim = pt;
+    let locked: Point | null = null;
+    if (shiftRef.current) {
+      locked = lockDirection(rawStart, pt, objectsRef.current);
+      if (locked) {
+        const travel = (pt.x - rawStart.x) * locked.x + (pt.y - rawStart.y) * locked.y;
+        aim = {
+          x: rawStart.x + locked.x * Math.max(travel, 0),
+          y: rawStart.y + locked.y * Math.max(travel, 0),
+        };
+      }
+    }
+    let ends: { start: DraftPoint; end: DraftPoint };
+    if (locked) {
+      const hit = postOnLock(rawStart, locked, aim);
+      const startNear = nearestPost(rawStart);
+      const start = startNear
+        ? edgeDraft(startNear.post, startNear.half, aim)
+        : { x: rawStart.x, y: rawStart.y, snap: null };
+      const end = hit
+        ? { x: hit.x, y: hit.y, snap: { kind: 'post', targetId: hit.post.id, style: 'terminates', fittingKey: '', fittingKind: '' } }
+        : { x: aim.x, y: aim.y, snap: null };
+      ends = { start, end };
+      const span = Math.max(view.w, view.h);
+      setRailLockGuide({
+        a: { x: rawStart.x - locked.x * span, y: rawStart.y - locked.y * span },
+        b: { x: rawStart.x + locked.x * span, y: rawStart.y + locked.y * span },
+      });
+    } else {
+      const near = nearestPost(pt);
+      if (near) aim = { x: near.post.x || 0, y: near.post.y || 0 };
+      else {
+        const joint = nearestRailEnd(pt);
+        if (joint) aim = joint;
+      }
+      ends = railBetween(rawStart, aim);
+      setRailLockGuide(null);
+    }
+    const next = { ...draft, points: [ends.start], preview: ends.end };
+    railRef.current = next;
+    setRailDraft(next);
+    return ends;
+  }
+
   function flushMove(pt: Point, clientX: number, clientY: number) {
+    lastPointerRef.current = pt;
     const drag = dragRef.current;
     const under = hitTest(pt);
-    const nextHover = under?.type === 'post' ? under.id : null;
+    const railNear = tool === 'rail' ? nearestPost(pt) : null;
+    const nextHover = railNear?.post.id || (under?.type === 'post' ? under.id : null);
     setHoverId((current) => (current === nextHover ? current : nextHover));
     if (tool === 'move' || tool === 'scale') setCursor(pt);
     const placingPost = tool === 'newel' && drag?.kind !== 'object' && drag?.kind !== 'point' && drag?.kind !== 'pending-move';
@@ -1331,8 +1512,7 @@ export default function FloorPlanWorkspace({
     }
     if (railRef.current && (tool === 'rail' || tool === 'curve') && drag?.kind !== 'pending-move' && drag?.kind !== 'object' && drag?.kind !== 'point') {
       if (tool === 'rail' && railRef.current.rawStart) {
-        const ends = railBetween(railRef.current.rawStart, pt);
-        setRailDraft((draft) => (draft ? { ...draft, points: [ends.start], preview: ends.end } : draft));
+        updateRailDraft(pt);
       } else if (tool === 'rail') {
         const at = snapped(pt);
         setRailDraft((draft) => (draft ? { ...draft, preview: { x: at.x, y: at.y, snap: at.snap } } : draft));
@@ -1449,6 +1629,7 @@ export default function FloorPlanWorkspace({
   flushMoveRef.current = flushMove;
 
   function onPointerMove(event: React.PointerEvent<SVGSVGElement>) {
+    shiftRef.current = event.shiftKey;
     pendingMove.current = { clientX: event.clientX, clientY: event.clientY };
     if (frameRef.current) return;
     frameRef.current = requestAnimationFrame(() => {
@@ -1488,11 +1669,14 @@ export default function FloorPlanWorkspace({
     if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'erase')) ignoreClick.current = true;
     const pt = svgRef.current ? planPoint(event, svgRef.current) : null;
     if (railRef.current?.dragging && pt && railRef.current.rawStart) {
-      const ends = railBetween(railRef.current.rawStart, pt);
-      const samePost = Boolean(ends.start.snap?.targetId && ends.start.snap.targetId === ends.end.snap?.targetId);
+      const ends = updateRailDraft(pt);
+      const samePost = Boolean(ends?.start.snap?.targetId && ends.start.snap.targetId === ends.end.snap?.targetId);
+      const kept = Boolean(ends && !samePost && Math.hypot(ends.end.x - ends.start.x, ends.end.y - ends.start.y) >= 4);
       railRef.current = null;
       setRailDraft(null);
-      if (!samePost && Math.hypot(ends.end.x - ends.start.x, ends.end.y - ends.start.y) >= 4) {
+      setRailLockGuide(null);
+      railContinueRef.current = kept && (event.shiftKey || shiftRef.current) ? { x: ends!.end.x, y: ends!.end.y } : null;
+      if (kept && ends) {
         ignoreClick.current = true;
         mutate([
           ...objectsRef.current,
@@ -1803,6 +1987,10 @@ export default function FloorPlanWorkspace({
     removeSelected,
     chooseTool,
     toggleCopy: () => setCopyMode((current) => !current),
+    syncRail: () => {
+      const point = lastPointerRef.current;
+      if (point) updateRailDraft(point);
+    },
     tool,
     hasWall: Boolean(wallDraft),
     hasSelection: Boolean(selectedId),
@@ -1814,6 +2002,10 @@ export default function FloorPlanWorkspace({
     removeSelected,
     chooseTool,
     toggleCopy: () => setCopyMode((current) => !current),
+    syncRail: () => {
+      const point = lastPointerRef.current;
+      if (point) updateRailDraft(point);
+    },
     tool,
     hasWall: Boolean(wallDraft),
     hasSelection: Boolean(selectedId),
@@ -1832,13 +2024,16 @@ export default function FloorPlanWorkspace({
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && actionsRef.current.hasSelection) {
         actionsRef.current.removeSelected();
         event.preventDefault();
+      } else if (event.key === 'Shift') {
+        shiftRef.current = true;
+        actionsRef.current.syncRail();
       } else if (event.key === 'Control' && !event.repeat && actionsRef.current.tool === 'move') {
         copyTapRef.current = true;
         event.preventDefault();
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         actionsRef.current.undo();
         event.preventDefault();
-      } else if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat) {
+      } else if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.repeat) {
         const key = event.key === ' ' ? ' ' : event.key.toLowerCase();
         const next = key === ' ' ? 'select' : TOOL_KEYS[key];
         if (next) {
@@ -1848,6 +2043,11 @@ export default function FloorPlanWorkspace({
       }
     }
     function onKeyUp(event: KeyboardEvent) {
+      if (event.key === 'Shift') {
+        shiftRef.current = false;
+        actionsRef.current.syncRail();
+        return;
+      }
       if (event.key !== 'Control' || !copyTapRef.current) return;
       copyTapRef.current = false;
       if (actionsRef.current.tool === 'move') actionsRef.current.toggleCopy();
@@ -2035,12 +2235,13 @@ export default function FloorPlanWorkspace({
                   }
                   if (obj.type === 'rail' && obj.points) {
                     const thickness = railThickness(obj.points.map((point) => point.snap));
+                    const drawn = paintEnds(railStroke(obj.points, obj.segments) as DraftPoint[], thickness, objects, obj.id);
                     return (
                       <polyline
                         key={obj.id}
-                        points={railStroke(obj.points, obj.segments).map((point) => `${point.x},${point.y}`).join(' ')}
+                        points={drawn.map((point) => `${point.x},${point.y}`).join(' ')}
                         fill="none"
-                        stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : '#111'}
+                        stroke={eraseHover ? '#c62828' : picked ? '#ffe082' : PLAN_INK}
                         strokeWidth={picked || eraseHover ? thickness + 2 : thickness}
                         strokeLinecap="butt"
                         strokeLinejoin="miter"
@@ -2056,11 +2257,10 @@ export default function FloorPlanWorkspace({
                           y={(obj.y || 0) - half}
                           width={half * 2}
                           height={half * 2}
-                          fill={picked ? 'rgba(255,224,130,0.55)' : '#111'}
-                          stroke={picked ? '#ffe082' : '#111'}
+                          fill={picked ? 'rgba(255,224,130,0.55)' : PLAN_INK}
+                          stroke={picked ? '#ffe082' : PLAN_INK}
                           strokeWidth={picked ? 3 : 1.25}
                         />
-                        <circle cx={obj.x || 0} cy={obj.y || 0} r={Math.max(1.5, half * 0.22)} fill={picked ? '#111' : '#fff'} style={{ pointerEvents: 'none' }} />
                         {hoverId === obj.id && (
                           <text
                             x={obj.x || 0}
@@ -2087,17 +2287,34 @@ export default function FloorPlanWorkspace({
                   }
                   return null;
                 })}
-                {railDraft?.rawStart && railDraft.points[0] && railDraft.preview && (
+                {railLockGuide && (
                   <line
-                    x1={railDraft.points[0].x}
-                    y1={railDraft.points[0].y}
-                    x2={railDraft.preview.x}
-                    y2={railDraft.preview.y}
-                    stroke="#111"
-                    strokeWidth={railThickness([railDraft.points[0].snap, railDraft.preview.snap])}
+                    x1={railLockGuide.a.x}
+                    y1={railLockGuide.a.y}
+                    x2={railLockGuide.b.x}
+                    y2={railLockGuide.b.y}
+                    stroke="#e91e63"
+                    strokeWidth={Math.max(1, view.w / 900)}
+                    strokeDasharray="8 6"
                     strokeLinecap="butt"
+                    style={{ pointerEvents: 'none' }}
                   />
                 )}
+                {railDraft?.rawStart && railDraft.points[0] && railDraft.preview && (() => {
+                  const thickness = railThickness([railDraft.points[0].snap, railDraft.preview.snap]);
+                  const [start, end] = paintEnds([railDraft.points[0], railDraft.preview], thickness, objects);
+                  return (
+                    <line
+                      x1={start.x}
+                      y1={start.y}
+                      x2={end.x}
+                      y2={end.y}
+                      stroke={PLAN_INK}
+                      strokeWidth={thickness}
+                      strokeLinecap="butt"
+                    />
+                  );
+                })()}
                 {railDraft && !railDraft.rawStart && railDraft.points.length > 0 && (
                   <polyline
                     points={railStroke(
@@ -2105,19 +2322,19 @@ export default function FloorPlanWorkspace({
                       railDraft.segments,
                     ).map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
-                    stroke="#111"
+                    stroke={PLAN_INK}
                     strokeWidth={3}
                     strokeDasharray="6 4"
                   />
                 )}
                 {curveStep?.phase === 'around' && cursor && (
-                  <line x1={curveStep.start.x} y1={curveStep.start.y} x2={cursor.x} y2={cursor.y} stroke="#111" strokeDasharray="4 3" strokeWidth={2} />
+                  <line x1={curveStep.start.x} y1={curveStep.start.y} x2={cursor.x} y2={cursor.y} stroke={PLAN_INK} strokeDasharray="4 3" strokeWidth={2} />
                 )}
                 {curveStep?.phase === 'end' && cursor && (
                   <polyline
                     points={arcPoints(curveStep.start, curveStep.around, cursor).map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
-                    stroke="#111"
+                    stroke={PLAN_INK}
                     strokeWidth={3}
                     strokeDasharray="6 4"
                   />
@@ -2189,10 +2406,9 @@ export default function FloorPlanWorkspace({
                       y={previewPost.y - displayHalf(previewPost, scale)}
                       width={displayHalf(previewPost, scale) * 2}
                       height={displayHalf(previewPost, scale) * 2}
-                      fill="#111"
-                      stroke="#111"
+                      fill={PLAN_INK}
+                      stroke={PLAN_INK}
                     />
-                    <circle cx={previewPost.x} cy={previewPost.y} r={Math.max(1.5, displayHalf(previewPost, scale) * 0.22)} fill="#fff" />
                   </g>
                 )}
                 {calPoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={5} fill="#c62828" />)}
