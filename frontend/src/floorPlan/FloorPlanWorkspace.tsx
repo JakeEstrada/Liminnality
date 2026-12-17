@@ -3295,52 +3295,6 @@ export default function FloorPlanWorkspace({
                       height={Math.max(sheetExtent.h, scheduleRowH * 20) - Math.min(scheduleTop, 0) + sheetUnits * 16}
                       fill="#fff"
                     />
-                    {Array.from({ length: 20 }, (_, index) => {
-                      const y = scheduleTop + index * scheduleRowH;
-                      const shaded = index % 2 === 0;
-                      const line = scheduleRows[index];
-                      return (
-                        <g key={`sched-${index}`}>
-                          {shaded && (
-                            <rect
-                              x={scheduleLeft + 8}
-                              y={y}
-                              width={scheduleWidth - 16}
-                              height={scheduleRowH}
-                              fill="#f6f9fb"
-                            />
-                          )}
-                          <text
-                            x={scheduleLeft + 16}
-                            y={y + scheduleRowH * 0.62}
-                            fontSize={scheduleFont}
-                            fill="#162f47"
-                          >
-                            {line ? `${line.qty}  ${line.code}` : ''}
-                          </text>
-                        </g>
-                      );
-                    })}
-                    <path
-                      d={`M ${scheduleLeft + 8} ${scheduleTop} H ${scheduleLeft + scheduleWidth - 8} V ${scheduleTop + scheduleRowH * 20} H ${scheduleLeft + 8} Z`}
-                      fill="none"
-                      stroke="#8aa1b1"
-                      strokeWidth={1.2}
-                    />
-                    {Array.from({ length: 21 }, (_, index) => {
-                      const y = scheduleTop + index * scheduleRowH;
-                      return (
-                        <line
-                          key={`sched-rule-${index}`}
-                          x1={scheduleLeft + 8}
-                          y1={y}
-                          x2={scheduleLeft + scheduleWidth - 8}
-                          y2={y}
-                          stroke="#8aa1b1"
-                          strokeWidth={1.2}
-                        />
-                      );
-                    })}
                   </g>
                 )}
                 <g transform={blankMode ? `translate(${sheetOrigin.x} ${sheetOrigin.y}) scale(${sheetScale})` : undefined}>
@@ -3850,6 +3804,60 @@ export default function FloorPlanWorkspace({
                   </g>
                 )}
                 </g>
+                {blankMode && (
+                  <g style={{ pointerEvents: 'none' }}>
+                    <rect
+                      x={scheduleLeft}
+                      y={scheduleTop}
+                      width={scheduleWidth}
+                      height={scheduleRowH * 20}
+                      fill="#fff"
+                    />
+                    {Array.from({ length: 20 }, (_, index) => {
+                      const y = scheduleTop + index * scheduleRowH;
+                      const line = scheduleRows[index];
+                      return (
+                        <g key={`sched-${index}`}>
+                          <rect
+                            x={scheduleLeft + 8}
+                            y={y}
+                            width={scheduleWidth - 16}
+                            height={scheduleRowH}
+                            fill={index % 2 === 0 ? '#f6f9fb' : '#fff'}
+                          />
+                          <text
+                            x={scheduleLeft + 16}
+                            y={y + scheduleRowH * 0.62}
+                            fontSize={scheduleFont}
+                            fill="#162f47"
+                          >
+                            {line ? `${line.qty}  ${line.code}` : ''}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    <path
+                      d={`M ${scheduleLeft + 8} ${scheduleTop} H ${scheduleLeft + scheduleWidth - 8} V ${scheduleTop + scheduleRowH * 20} H ${scheduleLeft + 8} Z`}
+                      fill="none"
+                      stroke="#8aa1b1"
+                      strokeWidth={1.2}
+                    />
+                    {Array.from({ length: 21 }, (_, index) => {
+                      const y = scheduleTop + index * scheduleRowH;
+                      return (
+                        <line
+                          key={`sched-rule-${index}`}
+                          x1={scheduleLeft + 8}
+                          y1={y}
+                          x2={scheduleLeft + scheduleWidth - 8}
+                          y2={y}
+                          stroke="#8aa1b1"
+                          strokeWidth={1.2}
+                        />
+                      );
+                    })}
+                  </g>
+                )}
               </svg>
             </Box>
             <Box
