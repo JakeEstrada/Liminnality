@@ -155,7 +155,15 @@ export function nearestPoint(pt: Point, candidates: Point[], threshold: number) 
   return best;
 }
 
-/** Shape corners/centers and grid dots compete equally as snap vertices. */
+function skippedPoint(point: Point, skip?: Point[]) {
+  if (!skip?.length) return false;
+  return skip.some((item) => Math.hypot(item.x - point.x, item.y - point.y) < 0.75);
+}
+
+/**
+ * Shape corners and centers snap first. A grid dot is only used when no vertex
+ * is inside the radius, so a nearby dot cannot pull the cursor off a corner.
+ */
 export function snapDraftPoint(
   pt: Point,
   objects: PlanObject[],
@@ -163,6 +171,8 @@ export function snapDraftPoint(
   threshold: number,
   options?: {
     ignoreIds?: Iterable<string>;
+    /** Vertices to leave free, such as the corner a copy was picked up from. */
+    skipPoints?: Point[];
     gridPitch?: number;
     gridOrigin?: Point;
   },
@@ -172,15 +182,14 @@ export function snapDraftPoint(
   const grid = pitch > 0 ? snapToGrid(pt, pitch, options?.gridOrigin) : null;
   let best: { point: Point; distance: number; kind: 'vertex' | 'grid' } | null = null;
   vertices.forEach((candidate) => {
+    if (skippedPoint(candidate, options?.skipPoints)) return;
     const distance = Math.hypot(candidate.x - pt.x, candidate.y - pt.y);
     if (distance > threshold) return;
     if (!best || distance < best.distance) best = { point: candidate, distance, kind: 'vertex' };
   });
-  if (grid) {
+  if (!best && grid) {
     const distance = Math.hypot(grid.x - pt.x, grid.y - pt.y);
-    if (distance <= threshold && (!best || distance < best.distance)) {
-      best = { point: grid, distance, kind: 'grid' };
-    }
+    if (distance <= threshold) best = { point: grid, distance, kind: 'grid' };
   }
   if (best) return { ...best.point, kind: best.kind };
   return { ...pt, kind: 'free' as const };
@@ -423,6 +432,9 @@ export function snapOffsetToCorners(
   let best = threshold + 0.001;
   let snapDx = dx;
   let snapDy = dy;
+  let bestGrid = threshold + 0.001;
+  let gridDx = dx;
+  let gridDy = dy;
   const guides: Array<{ axis: 'x' | 'y'; at: number; from: number; to: number }> = [];
   movingCorners.forEach((from) => {
     fixedCorners.forEach((to) => {
@@ -436,13 +448,18 @@ export function snapOffsetToCorners(
     if (gridPitch > 0) {
       const grid = snapToGrid(from, gridPitch);
       const dist = Math.hypot(from.x - grid.x, from.y - grid.y);
-      if (dist < best) {
-        best = dist;
-        snapDx = dx + (grid.x - from.x);
-        snapDy = dy + (grid.y - from.y);
+      if (dist < bestGrid) {
+        bestGrid = dist;
+        gridDx = dx + (grid.x - from.x);
+        gridDy = dy + (grid.y - from.y);
       }
     }
   });
+  if (best > threshold && bestGrid <= threshold) {
+    best = bestGrid;
+    snapDx = gridDx;
+    snapDy = gridDy;
+  }
   if (best <= threshold) {
     const at = { x: 0, y: 0 };
     movingCorners.forEach((from) => {

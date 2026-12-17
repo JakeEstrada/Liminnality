@@ -30,6 +30,7 @@ import {
   Box,
   Button,
   Dialog,
+  IconButton,
   DialogActions,
   DialogContent,
   DialogTitle,
@@ -42,7 +43,7 @@ import {
   ToggleButtonGroup,
   Typography,
 } from '@mui/material';
-import { OpenInFull, Undo } from '@mui/icons-material';
+import { Close, OpenInFull, Undo } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import api from '../utils/axios';
 import { useAuth } from '../context/AuthContext';
@@ -1420,12 +1421,13 @@ export default function FloorPlanWorkspace({
     return fromScreen;
   }
 
-  function draftSnap(pt: Point, ignoreIds?: string[]) {
+  function draftSnap(pt: Point, ignoreIds?: string[], skipPoints?: Point[]) {
     const threshold = snapThreshold();
     const rail = snapped(pt);
     if (rail.snap) return { x: rail.x, y: rail.y, kind: 'post' as const };
     return snapDraftPoint(pt, objectsRef.current, drawScale, threshold, {
       ignoreIds,
+      skipPoints,
       gridPitch: blankMode ? gridPitch : 0,
     });
   }
@@ -2124,7 +2126,7 @@ export default function FloorPlanWorkspace({
     setHoverId((current) => (current === nextHover ? current : nextHover));
     const placing = placeCopyRef.current;
     if (placing) {
-      const at = draftSnap(pt, placing.sourceIds);
+      const at = draftSnap(pt, undefined, [placing.grab]);
       setPlaceCopy({ ...placing, cursor: at });
       setCursor(at);
       setGuides([
@@ -3755,6 +3757,7 @@ function PlanDocument({
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') onOpen();
       }}
+      className="plan-card"
       sx={{
         width: 280,
         cursor: 'pointer',
@@ -3764,10 +3767,12 @@ function PlanDocument({
         overflow: 'hidden',
         bgcolor: 'background.paper',
         position: 'relative',
+        '&:hover .plan-delete, &:focus-within .plan-delete': { opacity: 1 },
       }}
     >
       {onDelete && (
-        <Button
+        <IconButton
+          className="plan-delete"
           size="small"
           aria-label={`Delete ${plan.name || 'floor plan'}`}
           onClick={(event) => {
@@ -3776,18 +3781,21 @@ function PlanDocument({
           }}
           sx={{
             position: 'absolute',
-            top: 6,
-            right: 6,
+            top: 4,
+            right: 4,
             zIndex: 1,
-            minWidth: 32,
-            px: 0.75,
-            bgcolor: 'rgba(0,0,0,0.55)',
-            color: '#ff8a80',
-            '&:hover': { bgcolor: 'rgba(0,0,0,0.75)', color: '#ff5252' },
+            width: 22,
+            height: 22,
+            p: 0,
+            opacity: 0,
+            color: 'rgba(0,0,0,0.7)',
+            bgcolor: 'rgba(255,255,255,0.9)',
+            boxShadow: '0 0 0 1px rgba(0,0,0,0.12)',
+            '&:hover': { bgcolor: '#fff', color: '#111' },
           }}
         >
-          Delete
-        </Button>
+          <Close sx={{ fontSize: 14 }} />
+        </IconButton>
       )}
       <Box sx={{ height: 200, bgcolor: '#f7f7f7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {url ? (
