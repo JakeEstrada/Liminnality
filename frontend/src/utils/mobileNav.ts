@@ -1,10 +1,11 @@
 /**
  * Mobile navigation allowlist — phones only get the pages that are usable on a small
- * screen. Anything else (dashboard, finance, admin tooling) redirects to the calendar.
+ * screen. Anything else (finance hub, admin tooling) redirects to the calendar.
  */
 export const MOBILE_HOME_PATH = '/calendar';
 
 export const MOBILE_NAV_PATHS = [
+  '/dashboard',
   '/calendar',
   '/pipeline',
   '/customers',

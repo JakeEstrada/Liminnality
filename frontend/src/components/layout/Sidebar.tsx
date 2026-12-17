@@ -77,6 +77,7 @@ const archiveItems = [
 
 /** Phones only get these pages — see utils/mobileNav.ts for the matching route guard. */
 const mobileItems = [
+  { text: 'Dashboard', icon: <DashboardIcon />, path: '/dashboard' },
   { text: 'Calendar', icon: <CalendarIcon />, path: '/calendar' },
   { text: 'Pipeline', icon: <PipelineIcon />, path: '/pipeline' },
   { text: 'Customers', icon: <CustomersIcon />, path: '/customers' },
