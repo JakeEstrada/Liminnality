@@ -2,7 +2,7 @@
  * Floor plan editor. The job modal embeds it; /floor-plans opens the same editor full page.
  * Geometry is saved on the job. Hardware quantities come from the shared engine.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { HardwareRule, HardwareSheet, PlanObject } from '@paarth/floor-plan-engine';
 import {
@@ -2851,6 +2851,29 @@ export default function FloorPlanWorkspace({
     mutate(objects.map((obj) => (obj.id === selectedId ? { ...obj, ...patch } : obj)));
   }
 
+  function updateSelectedPoint(index: number, patch: Record<string, unknown>) {
+    if (!selectedId) return;
+    mutate(objectsRef.current.map((obj) => {
+      if (obj.id !== selectedId || !obj.points) return obj;
+      return {
+        ...obj,
+        points: obj.points.map((point, pointIndex) => (pointIndex === index ? { ...point, ...patch } : point)),
+      };
+    }));
+  }
+
+  function groupSelection() {
+    const ids = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+    const result = createGroup(objectsRef.current, ids, uid);
+    if (!result) {
+      toast.error('Select rectangles to group');
+      return;
+    }
+    mutate(result.objects);
+    setSelectedId(result.groupId);
+    setHighlight([result.groupId]);
+  }
+
   function updatePost(id: string, patch: Partial<PlanObject>) {
     mutate(objectsRef.current.map((obj) => (obj.id === id ? { ...obj, ...patch } : obj)));
   }
@@ -3267,6 +3290,7 @@ export default function FloorPlanWorkspace({
                   Create group
                 </MenuItem>
               </Menu>
+              <ToolTray tool={tool} onPick={chooseTool} />
               <svg
                 ref={svgRef}
                 viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
@@ -3947,9 +3971,16 @@ export default function FloorPlanWorkspace({
               />
             </Box>
           </Box>
-          <HardwarePanel
-            posts={objects.filter((obj) => obj.type === 'post' || obj.type === 'rail')}
+          <PlanTray
+            objects={objects}
+            selected={selected}
+            plan={livePlan}
+            paint={paint}
             supplies={supplies}
+            onPick={(id) => {
+              setHighlight([id]);
+              setSelectedId(id);
+            }}
             onSupply={(key, qty) => {
               setSupplies((current) => {
                 const next = current.filter((line) => line.key !== key);
@@ -3958,11 +3989,10 @@ export default function FloorPlanWorkspace({
               });
               markEdit();
             }}
-            selectedId={selectedId}
-            onPick={(id) => {
-              setHighlight([id]);
-              setSelectedId(id);
-            }}
+            onPaint={applyPaint}
+            onChange={updateSelected}
+            onPoint={updateSelectedPoint}
+            onGroup={groupSelection}
           />
         </Box>
       )}
@@ -4512,18 +4542,387 @@ function PostObjectCard({
   );
 }
 
+const TOOL_TRAY_KEY = 'paarth-floor-tool-tray';
+
+function readToolTrayPos() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TOOL_TRAY_KEY) || '');
+    if (Number.isFinite(raw?.x) && Number.isFinite(raw?.y)) {
+      return { x: Math.max(0, Number(raw.x)), y: Math.max(0, Number(raw.y)) };
+    }
+  } catch {
+    /* keep the default corner */
+  }
+  return { x: 8, y: 8 };
+}
+
+function entityLabel(obj: PlanObject) {
+  if (obj.name) return obj.name;
+  if (obj.type === 'rect') return 'Rectangle';
+  if (obj.type === 'shape') return 'Shape';
+  if (obj.type === 'group') return 'Group';
+  if (obj.type === 'post') return 'Newel';
+  if (obj.type === 'rail') return 'Rail';
+  if (obj.type === 'wall') return 'Line';
+  if (obj.type === 'landing') return 'Landing';
+  if (obj.type === 'flight') return 'Stair';
+  if (obj.type === 'mountEdge') return 'Mounting edge';
+  if (obj.type === 'fitting') return 'Fitting';
+  return obj.type;
+}
+
+function ToolGlyph({ id }: { id: Tool }) {
+  const ink = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  let body: ReactNode = <circle cx="12" cy="12" r="3" {...ink} />;
+  if (id === 'select') body = <path d="M6 4 L6 18 L9.5 14.5 L12.5 20 L14.5 19 L11.5 13.5 L16 13 Z" fill="currentColor" />;
+  else if (id === 'move') body = <path d="M12 3 V21 M3 12 H21 M12 3 L9.5 6 M12 3 L14.5 6 M12 21 L9.5 18 M12 21 L14.5 18 M3 12 L6 9.5 M3 12 L6 14.5 M21 12 L18 9.5 M21 12 L18 14.5" {...ink} />;
+  else if (id === 'erase') body = <path d="M5 16 L12 6 L20 13 L13 21 H7 Z" {...ink} />;
+  else if (id === 'line') body = <path d="M5 19 L19 5" {...ink} />;
+  else if (id === 'rect') body = <rect x="5" y="6" width="14" height="12" {...ink} />;
+  else if (id === 'rail') body = <path d="M4 16 H20 M4 8 H20" {...ink} />;
+  else if (id === 'newel') body = <rect x="8" y="4" width="8" height="16" {...ink} />;
+  else if (id === 'pan') body = <path d="M12 4 V20 M4 12 H20 M8 8 L4 12 L8 16 M16 8 L20 12 L16 16 M8 8 L12 4 L16 8 M8 16 L12 20 L16 16" {...ink} />;
+  else if (id === 'scale') body = <path d="M5 19 L19 5 M14 5 H19 V10 M5 14 V19 H10" {...ink} />;
+  else if (id === 'rotate') body = <path d="M16 8 A6 6 0 1 0 18 13 M16 4 V8 H20" {...ink} />;
+  else if (id === 'measure') body = <path d="M5 19 L19 5 M8 16 L10 14 M11 13 L13 11 M14 10 L16 8" {...ink} />;
+  else if (id === 'curve') body = <path d="M5 18 C 8 6, 16 6, 19 18" {...ink} />;
+  else if (id === 'wall') body = <path d="M4 18 H20 M7 18 V8 H17 V18" {...ink} />;
+  else if (id === 'landing') body = <path d="M5 16 H19 V8 H5 Z M5 12 H19" {...ink} />;
+  else if (id === 'flight') body = <path d="M5 19 H10 V15 H14 V11 H19 V7" {...ink} />;
+  else if (id === 'mountEdge') body = <path d="M5 16 H19" {...ink} />;
+  else if (id === 'calibrate') body = <path d="M6 18 L18 6 M8 8 H18 V18" {...ink} />;
+  else if (id === 'fitting') body = <path d="M8 12 H16 M12 8 V16" {...ink} />;
+  return <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">{body}</svg>;
+}
+
+function ToolTray({ tool, onPick }: { tool: Tool; onPick: (next: Tool) => void }) {
+  const trayRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState(readToolTrayPos);
+  const posRef = useRef(pos);
+  const drag = useRef<{ dx: number; dy: number } | null>(null);
+  posRef.current = pos;
+
+  useEffect(() => {
+    const parent = trayRef.current?.parentElement;
+    if (!parent) return;
+    const bounds = parent.getBoundingClientRect();
+    setPos((current) => ({
+      x: Math.max(0, Math.min(current.x, Math.max(0, bounds.width - 180))),
+      y: Math.max(0, Math.min(current.y, Math.max(0, bounds.height - 36))),
+    }));
+  }, []);
+
+  function moveTray(clientX: number, clientY: number) {
+    const parent = trayRef.current?.parentElement;
+    const pulling = drag.current;
+    if (!parent || !pulling) return;
+    const bounds = parent.getBoundingClientRect();
+    const width = trayRef.current?.offsetWidth || 180;
+    const height = trayRef.current?.offsetHeight || 36;
+    const next = {
+      x: Math.max(0, Math.min(clientX - bounds.left - pulling.dx, bounds.width - width)),
+      y: Math.max(0, Math.min(clientY - bounds.top - pulling.dy, bounds.height - height)),
+    };
+    posRef.current = next;
+    setPos(next);
+  }
+
+  return (
+    <Box
+      ref={trayRef}
+      sx={{
+        position: 'absolute',
+        left: pos.x,
+        top: pos.y,
+        zIndex: 4,
+        width: 236,
+        border: '1px solid',
+        borderColor: '#c5ced6',
+        borderRadius: 1,
+        bgcolor: 'rgba(255,255,255,0.96)',
+        boxShadow: '0 8px 22px rgba(22,47,71,0.16)',
+        overflow: 'hidden',
+      }}
+    >
+      <Box
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          const box = trayRef.current?.getBoundingClientRect();
+          if (!box) return;
+          drag.current = { dx: event.clientX - box.left, dy: event.clientY - box.top };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          if (!drag.current) return;
+          moveTray(event.clientX, event.clientY);
+        }}
+        onPointerUp={() => {
+          if (!drag.current) return;
+          drag.current = null;
+          localStorage.setItem(TOOL_TRAY_KEY, JSON.stringify(posRef.current));
+        }}
+        sx={{
+          px: 1,
+          py: 0.4,
+          cursor: 'grab',
+          userSelect: 'none',
+          bgcolor: '#eceff1',
+          borderBottom: '1px solid',
+          borderColor: 'divider',
+          fontSize: 12,
+          fontWeight: 700,
+          color: '#162f47',
+        }}
+      >
+        Tools
+      </Box>
+      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 0.25, p: 0.5 }}>
+        {DRAW_TOOLS.map((item) => {
+          const active = item.id === tool;
+          return (
+            <Box
+              key={item.id}
+              component="button"
+              type="button"
+              aria-label={item.label}
+              title={item.key ? `${item.label} (${item.key})` : item.label}
+              onClick={() => onPick(item.id)}
+              sx={{
+                width: 34,
+                height: 32,
+                p: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                border: '1px solid',
+                borderColor: active ? SELECT_STROKE : 'transparent',
+                borderRadius: 0.75,
+                cursor: 'pointer',
+                color: active ? SELECT_STROKE : '#243140',
+                bgcolor: active ? 'rgba(16,106,155,0.12)' : 'transparent',
+                '&:hover': { bgcolor: active ? 'rgba(16,106,155,0.16)' : 'rgba(22,47,71,0.06)' },
+              }}
+            >
+              <ToolGlyph id={item.id} />
+            </Box>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}
+
+function TraySection({
+  title,
+  defaultOpen = true,
+  children,
+}: {
+  title: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <Box sx={{ borderBottom: '1px solid', borderColor: '#d5dde3' }}>
+      <Box
+        component="button"
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        sx={{
+          width: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.75,
+          px: 1,
+          py: 0.55,
+          border: 0,
+          cursor: 'pointer',
+          bgcolor: open ? '#e7edf1' : '#f4f7f8',
+          color: '#162f47',
+          font: 'inherit',
+          fontSize: 12,
+          fontWeight: 700,
+          textAlign: 'left',
+        }}
+      >
+        <Box component="span" sx={{ width: 12, color: 'text.secondary' }}>{open ? '▾' : '▸'}</Box>
+        {title}
+      </Box>
+      {open && <Box sx={{ px: 1, py: 1 }}>{children}</Box>}
+    </Box>
+  );
+}
+
+function PlanTray({
+  objects,
+  selected,
+  plan,
+  paint,
+  supplies,
+  onPick,
+  onSupply,
+  onPaint,
+  onChange,
+  onPoint,
+  onGroup,
+}: {
+  objects: PlanObject[];
+  selected: PlanObject | null;
+  plan: PlanRecord;
+  paint: string;
+  supplies: Array<{ key: string; qty: number }>;
+  onPick: (id: string) => void;
+  onSupply: (key: string, qty: number) => void;
+  onPaint: (color: string) => void;
+  onChange: (patch: Partial<PlanObject>) => void;
+  onPoint: (index: number, patch: Record<string, unknown>) => void;
+  onGroup: () => void;
+}) {
+  const groups = objects.filter((obj) => obj.type === 'group');
+  const hardware = objects.filter((obj) => obj.type === 'post' || obj.type === 'rail');
+  const paintLabel = PAINTS.find((swatch) => swatch.value === paint)?.label || 'White';
+  return (
+    <Box
+      sx={{
+        width: { xs: 250, md: 300 },
+        flexShrink: 0,
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        border: '1px solid',
+        borderColor: '#c5ced6',
+        borderRadius: 1,
+        overflow: 'hidden',
+        bgcolor: '#f7f9fa',
+      }}
+    >
+      <Box sx={{ px: 1, py: 0.7, fontSize: 12, fontWeight: 700, color: '#162f47', bgcolor: '#e8eef2', borderBottom: '1px solid', borderColor: '#d5dde3' }}>
+        Default Tray
+      </Box>
+      <Box sx={{ overflow: 'auto', flex: 1, minHeight: 0 }}>
+        <TraySection title="Entity Info">
+          {selected ? (
+            <SelectedFields object={selected} plan={plan} onChange={onChange} onPoint={onPoint} />
+          ) : (
+            <Typography variant="body2" color="text.secondary">Nothing selected.</Typography>
+          )}
+        </TraySection>
+        <TraySection title="Entities">
+          {objects.length === 0 && <Typography variant="body2" color="text.secondary">Nothing on the plan yet.</Typography>}
+          {objects.map((obj) => (
+            <Box
+              key={obj.id}
+              component="button"
+              type="button"
+              onClick={() => onPick(obj.id)}
+              sx={{
+                width: '100%',
+                display: 'block',
+                textAlign: 'left',
+                border: 0,
+                cursor: 'pointer',
+                px: 0.75,
+                py: 0.35,
+                borderRadius: 0.5,
+                font: 'inherit',
+                fontSize: 13,
+                color: 'inherit',
+                bgcolor: selected?.id === obj.id ? 'rgba(16,106,155,0.14)' : 'transparent',
+                '&:hover': { bgcolor: selected?.id === obj.id ? 'rgba(16,106,155,0.18)' : 'rgba(22,47,71,0.05)' },
+              }}
+            >
+              {entityLabel(obj)}
+            </Box>
+          ))}
+        </TraySection>
+        <TraySection title="Groups" defaultOpen={false}>
+          <Button size="small" variant="outlined" onClick={onGroup} sx={{ mb: groups.length ? 1 : 0 }}>Create group</Button>
+          {groups.length === 0 && (
+            <Typography variant="body2" color="text.secondary">Select rectangles, then group them.</Typography>
+          )}
+          {groups.map((obj) => (
+            <Box
+              key={obj.id}
+              component="button"
+              type="button"
+              onClick={() => onPick(obj.id)}
+              sx={{
+                width: '100%',
+                display: 'block',
+                textAlign: 'left',
+                border: 0,
+                cursor: 'pointer',
+                px: 0.75,
+                py: 0.35,
+                borderRadius: 0.5,
+                font: 'inherit',
+                fontSize: 13,
+                color: 'inherit',
+                bgcolor: selected?.id === obj.id ? 'rgba(16,106,155,0.14)' : 'transparent',
+              }}
+            >
+              {`${entityLabel(obj)} · ${obj.children?.length || 0}`}
+            </Box>
+          ))}
+        </TraySection>
+        <TraySection title="Hardware">
+          <HardwarePanel
+            embedded
+            posts={hardware}
+            supplies={supplies}
+            onSupply={onSupply}
+            selectedId={selected?.id || null}
+            onPick={onPick}
+          />
+        </TraySection>
+        <TraySection title="Materials">
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75 }}>{paintLabel}</Typography>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+            {PAINTS.map((swatch) => (
+              <Box
+                key={swatch.id}
+                component="button"
+                type="button"
+                aria-label={swatch.label}
+                title={swatch.label}
+                onClick={() => onPaint(swatch.value)}
+                sx={{
+                  width: 22,
+                  height: 22,
+                  p: 0,
+                  borderRadius: '50%',
+                  cursor: 'pointer',
+                  border: '1px solid rgba(0,0,0,0.2)',
+                  bgcolor: swatch.value === 'none' ? '#fff' : swatch.value,
+                  backgroundImage: swatch.value === 'none'
+                    ? 'linear-gradient(135deg, transparent 46%, #c62828 46%, #c62828 54%, transparent 54%)'
+                    : undefined,
+                  boxShadow: paint === swatch.value ? '0 0 0 2px #106a9b' : 'none',
+                }}
+              />
+            ))}
+          </Box>
+        </TraySection>
+      </Box>
+    </Box>
+  );
+}
+
 function HardwarePanel({
   posts,
   supplies,
   onSupply,
   selectedId,
   onPick,
+  embedded = false,
 }: {
   posts: PlanObject[];
   supplies: Array<{ key: string; qty: number }>;
   onSupply: (key: string, qty: number) => void;
   selectedId: string | null;
   onPick: (id: string) => void;
+  embedded?: boolean;
 }) {
   const [openIds, setOpenIds] = useState<string[]>([]);
   const ordered = [...posts].sort((a, b) => pieceSort(a) - pieceSort(b) || (a.name || '').localeCompare(b.name || ''));
@@ -4534,8 +4933,8 @@ function HardwarePanel({
     onPick(id);
   }
   return (
-    <Box sx={{ width: { xs: '100%', md: 280 }, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
-      <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Hardware sheet</Typography>
+    <Box sx={embedded ? { p: 0 } : { width: { xs: '100%', md: 280 }, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
+      {!embedded && <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Hardware sheet</Typography>}
       {posts.length === 0 && <Typography variant="body2" sx={{ mt: 1 }}>No newels or rails yet.</Typography>}
       {[{ title: 'Newels', items: newels }, { title: 'Rails', items: rails }].map((section) => (
         section.items.length ? (
@@ -4738,6 +5137,22 @@ function SelectedFields({
   onChange: (patch: Partial<PlanObject>) => void;
   onPoint: (index: number, patch: Record<string, unknown>) => void;
 }) {
+  if (object.type === 'rect' || object.type === 'shape' || object.type === 'group') {
+    return (
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <TextField size="small" label="Name" value={object.name || ''} onChange={(event) => onChange({ name: event.target.value })} />
+        {object.type === 'rect' && (
+          <Box sx={{ display: 'flex', gap: 1 }}>
+            <TextField size="small" label="Width in" type="number" value={object.wIn ?? ''} onChange={(event) => onChange({ wIn: Number(event.target.value) })} />
+            <TextField size="small" label="Depth in" type="number" value={object.dIn ?? ''} onChange={(event) => onChange({ dIn: Number(event.target.value) })} />
+          </Box>
+        )}
+        {object.type === 'group' && (
+          <Typography variant="caption" color="text.secondary">{`${object.children?.length || 0} shapes in this group`}</Typography>
+        )}
+      </Box>
+    );
+  }
   if (object.type === 'post') {
     const mount = resolvedMount(object, plan);
     return (
