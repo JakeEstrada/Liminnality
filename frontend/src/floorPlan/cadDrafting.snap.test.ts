@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { PlanObject } from '@paarth/floor-plan-engine';
-import { rectOriginForAim, snapDraftPoint } from './cadDrafting';
+import type { PlanObject, Point } from '@paarth/floor-plan-engine';
+import { closeLineQuad, quadToRect, rectOriginForAim, snapDraftPoint } from './cadDrafting';
 
 const scale = 2.5;
 const pitch = 12 * scale;
@@ -29,6 +29,35 @@ describe('rectOriginForAim', () => {
     const start = { x: 100, y: 200 };
     const origin = rectOriginForAim(start, { x: 160, y: 260 }, 48, 36);
     expect(origin).toEqual({ x: 100, y: 200 });
+  });
+});
+
+function line(id: string, a: Point, b: Point): PlanObject {
+  return { id, type: 'wall', name: 'Line', points: [a, b] } as PlanObject;
+}
+
+describe('closeLineQuad', () => {
+  it('turns four closed lines into one shape and leaves other lines', () => {
+    const objects = [
+      line('a', { x: 0, y: 0 }, { x: 40, y: 0 }),
+      line('b', { x: 40, y: 0 }, { x: 40, y: 20 }),
+      line('c', { x: 40, y: 20 }, { x: 0, y: 20 }),
+      line('d', { x: 0, y: 20 }, { x: 0, y: 0 }),
+      line('extra', { x: 80, y: 0 }, { x: 100, y: 0 }),
+    ];
+    const closed = closeLineQuad(objects, 'd', 1);
+    expect(closed?.removeIds.sort()).toEqual(['a', 'b', 'c', 'd']);
+    expect(closed?.points).toHaveLength(4);
+    expect(quadToRect(closed!.points, 2)).toEqual({ x: 0, y: 0, wIn: 20, dIn: 10 });
+  });
+
+  it('does not close three lines', () => {
+    const objects = [
+      line('a', { x: 0, y: 0 }, { x: 40, y: 0 }),
+      line('b', { x: 40, y: 0 }, { x: 40, y: 20 }),
+      line('c', { x: 40, y: 20 }, { x: 0, y: 20 }),
+    ];
+    expect(closeLineQuad(objects, 'c', 1)).toBeNull();
   });
 });
 

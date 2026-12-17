@@ -572,6 +572,117 @@ export function blankGridDots(extentW: number, extentH: number, spacingIn: numbe
   return { dots, pitch };
 }
 
+function pointKey(point: Point, eps: number) {
+  return `${Math.round(point.x / eps)}:${Math.round(point.y / eps)}`;
+}
+
+function polygonArea(points: Point[]) {
+  let sum = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    const a = points[index];
+    const b = points[(index + 1) % points.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) / 2;
+}
+
+/**
+ * When a new 2-point line closes a loop of exactly four lines, those lines
+ * become one shape. The tightest loop wins if more than one closes.
+ */
+export function closeLineQuad(objects: PlanObject[], newId: string, eps = 1.5) {
+  const lines = objects.filter((obj) => (
+    obj.type === 'wall'
+    && obj.name === 'Line'
+    && obj.points
+    && obj.points.length === 2
+  ));
+  const fresh = lines.find((obj) => obj.id === newId);
+  if (!fresh?.points) return null;
+  const nodes = new Map<string, Point>();
+  const edges = new Map<string, Array<{ to: string; id: string }>>();
+  const addNode = (point: Point) => {
+    const key = pointKey(point, eps);
+    if (!nodes.has(key)) nodes.set(key, { x: point.x, y: point.y });
+    return key;
+  };
+  lines.forEach((line) => {
+    const a = addNode(line.points![0]);
+    const b = addNode(line.points![1]);
+    if (a === b) return;
+    edges.set(a, [...(edges.get(a) || []), { to: b, id: line.id }]);
+    edges.set(b, [...(edges.get(b) || []), { to: a, id: line.id }]);
+  });
+  const start = pointKey(fresh.points[0], eps);
+  const end = pointKey(fresh.points[1], eps);
+  if (start === end) return null;
+
+  const paths: string[][] = [];
+  const walk = (from: string, usedEdges: Set<string>, usedNodes: Set<string>, depth: number, acc: string[]) => {
+    if (depth === 0) {
+      if (from === start) paths.push(acc);
+      return;
+    }
+    (edges.get(from) || []).forEach((edge) => {
+      if (edge.id === newId || usedEdges.has(edge.id)) return;
+      if (usedNodes.has(edge.to) && !(depth === 1 && edge.to === start)) return;
+      const nextEdges = new Set(usedEdges);
+      nextEdges.add(edge.id);
+      const nextNodes = new Set(usedNodes);
+      nextNodes.add(edge.to);
+      walk(edge.to, nextEdges, nextNodes, depth - 1, [...acc, edge.id]);
+    });
+  };
+  walk(end, new Set(), new Set([end]), 3, []);
+  if (!paths.length) return null;
+
+  let best: { removeIds: string[]; points: Point[] } | null = null;
+  let bestArea = Infinity;
+  paths.forEach((path) => {
+    const removeIds = [newId, ...path];
+    const points: Point[] = [];
+    let cursor = start;
+    const used = new Set<string>();
+    for (let step = 0; step < 4; step += 1) {
+      const at = nodes.get(cursor);
+      if (!at) return;
+      points.push(at);
+      const edge = (edges.get(cursor) || []).find((item) => removeIds.includes(item.id) && !used.has(item.id));
+      if (!edge) return;
+      used.add(edge.id);
+      cursor = edge.to;
+    }
+    const area = polygonArea(points);
+    if (area > 1 && area < bestArea) {
+      bestArea = area;
+      best = { removeIds, points };
+    }
+  });
+  return best;
+}
+
+/** An axis-aligned closed quad is stored as a rectangle so it can be resized like one. */
+export function quadToRect(points: Point[], scale: number) {
+  if (points.length !== 4 || !(scale > 0)) return null;
+  const slop = Math.max(0.75, scale * 0.08);
+  for (let index = 0; index < 4; index += 1) {
+    const a = points[index];
+    const b = points[(index + 1) % 4];
+    if (Math.abs(a.x - b.x) > slop && Math.abs(a.y - b.y) > slop) return null;
+  }
+  const minX = Math.min(...points.map((point) => point.x));
+  const maxX = Math.max(...points.map((point) => point.x));
+  const minY = Math.min(...points.map((point) => point.y));
+  const maxY = Math.max(...points.map((point) => point.y));
+  if (maxX - minX < slop || maxY - minY < slop) return null;
+  return {
+    x: minX,
+    y: minY,
+    wIn: (maxX - minX) / scale,
+    dIn: (maxY - minY) / scale,
+  };
+}
+
 export function formatMeasure(inches: number | null) {
   if (inches == null || !Number.isFinite(inches)) return '';
   const abs = Math.abs(inches);

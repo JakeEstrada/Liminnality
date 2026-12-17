@@ -60,7 +60,9 @@ import {
   objectVertices,
   parseArrayCount,
   parseDegrees,
+  closeLineQuad,
   parseInchPair,
+  quadToRect,
   rectOriginForAim,
   rectCorners,
   rectHit,
@@ -477,6 +479,38 @@ function alignPosts(list: PlanObject[], x: number, y: number, threshold: number,
 
 const PLAN_INK = '#3a3d46';
 
+const PAINTS: Array<{ id: string; label: string; value: string }> = [
+  { id: 'none', label: 'No fill', value: '' },
+  { id: 'black', label: 'Black', value: '#1c1c1c' },
+  { id: 'white', label: 'White', value: '#ffffff' },
+  { id: 'gray', label: 'Gray', value: '#90a4ae' },
+  { id: 'brown', label: 'Brown', value: '#6d4c41' },
+  { id: 'tan', label: 'Tan', value: '#d7c4a3' },
+  { id: 'blue', label: 'Blue', value: '#1565c0' },
+  { id: 'red', label: 'Red', value: '#c62828' },
+  { id: 'green', label: 'Green', value: '#2e7d32' },
+  { id: 'gold', label: 'Gold', value: '#f9a825' },
+];
+
+function paintStyle(fill: string | undefined, picked: boolean, eraseHover: boolean) {
+  if (eraseHover) return { fill: '#ffcdd2', stroke: '#c62828' };
+  if (picked) return { fill: fill || SELECT_FILL, stroke: SELECT_STROKE };
+  if (fill) return { fill, stroke: fill.toLowerCase() === '#ffffff' ? PLAN_INK : fill };
+  return { fill: 'rgba(58,61,70,0.08)', stroke: PLAN_INK };
+}
+
+function withPaint(obj: PlanObject, color: string): PlanObject {
+  const next: PlanObject = { ...obj };
+  if (color) next.fill = color;
+  else delete next.fill;
+  if (obj.type === 'group' && obj.children) {
+    next.children = obj.children.map((child) => (
+      child.type === 'rect' ? withPaint(child, color) : child
+    ));
+  }
+  return next;
+}
+
 function postEdgePoint(post: PlanObject, half: number, toward: Point) {
   const cx = post.x || 0;
   const cy = post.y || 0;
@@ -864,6 +898,7 @@ export default function FloorPlanWorkspace({
   const [jobFiles, setJobFiles] = useState<Array<{ _id: string; originalName?: string; mimetype?: string }>>([]);
   const [filePick, setFilePick] = useState('');
   const [vcb, setVcb] = useState('');
+  const [paint, setPaint] = useState('');
   const [rectStart, setRectStart] = useState<Point | null>(null);
   const [rectPreview, setRectPreview] = useState<Point | null>(null);
   const [lineStart, setLineStart] = useState<Point | null>(null);
@@ -1609,6 +1644,7 @@ export default function FloorPlanWorkspace({
     for (const obj of current) {
       if (obj.type === 'flight' && pointInPoly(pt, flightCorners(obj, drawScale))) return { id: obj.id, type: 'flight' as const };
       if (obj.type === 'landing' && obj.points && pointInPoly(pt, obj.points)) return { id: obj.id, type: 'landing' as const };
+      if (obj.type === 'shape' && obj.points && pointInPoly(pt, obj.points)) return { id: obj.id, type: 'shape' as const };
       if (obj.type === 'rail' && obj.points) {
         const reach = pad + railThickness(obj.points.map((point) => point.snap)) / 2;
         for (let index = 0; index < obj.points.length - 1; index += 1) {
@@ -1716,6 +1752,7 @@ export default function FloorPlanWorkspace({
       wIn,
       dIn,
       rotation: 0,
+      ...(paint ? { fill: paint } : {}),
     };
     const list = [...objectsRef.current, next];
     mutate(list);
@@ -1737,6 +1774,39 @@ export default function FloorPlanWorkspace({
       mountingEdges: [],
     };
     const split = applyLineSplits([...objectsRef.current, line], start, end, drawScale, uid);
+    const closed = closeLineQuad(split.objects, line.id, Math.max(1.25, drawScale * 0.12));
+    if (closed) {
+      const rect = quadToRect(closed.points, drawScale);
+      const shape: PlanObject = rect
+        ? {
+          id: uid(),
+          type: 'rect',
+          name: 'Shape',
+          x: rect.x,
+          y: rect.y,
+          wIn: rect.wIn,
+          dIn: rect.dIn,
+          rotation: 0,
+          ...(paint ? { fill: paint } : {}),
+        }
+        : {
+          id: uid(),
+          type: 'shape',
+          name: 'Shape',
+          points: closed.points,
+          ...(paint ? { fill: paint } : {}),
+        };
+      const next = split.objects.filter((obj) => !closed.removeIds.includes(obj.id));
+      next.push(shape);
+      mutate(next);
+      setSelectedId(shape.id);
+      setHighlight([shape.id]);
+      setLineStart(null);
+      setLinePreview(null);
+      setVcb('');
+      growSheetToFit(next);
+      return;
+    }
     mutate(split.objects);
     if (split.createdIds.length) {
       setHighlight(split.createdIds);
@@ -2615,6 +2685,18 @@ export default function FloorPlanWorkspace({
     }
   }
 
+  function applyPaint(color: string) {
+    setPaint(color);
+    const ids = highlight.length ? highlight : (selectedId ? [selectedId] : []);
+    if (!ids.length) return;
+    const chosen = new Set(ids);
+    mutate(objectsRef.current.map((obj) => (
+      chosen.has(obj.id) && (obj.type === 'rect' || obj.type === 'shape' || obj.type === 'landing' || obj.type === 'group')
+        ? withPaint(obj, color)
+        : obj
+    )));
+  }
+
   function updateSelected(patch: Partial<PlanObject>) {
     if (!selectedId) return;
     mutate(objects.map((obj) => (obj.id === selectedId ? { ...obj, ...patch } : obj)));
@@ -3141,11 +3223,26 @@ export default function FloorPlanWorkspace({
                 {showPieces && objects.map((obj) => {
                   const eraseHover = eraseHoverId === obj.id;
                   const picked = highlight.includes(obj.id) || selectedId === obj.id;
+                  if (obj.type === 'shape' && obj.points) {
+                    const ink = paintStyle(obj.fill, picked, eraseHover);
+                    return (
+                      <polygon
+                        key={obj.id}
+                        points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')}
+                        fill={ink.fill}
+                        stroke={ink.stroke}
+                        strokeWidth={picked || eraseHover ? 3 : 1.5}
+                      />
+                    );
+                  }
                   if (obj.type === 'wall' && obj.points) {
                     return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : picked ? SELECT_STROKE : '#455a64'} strokeWidth={picked || eraseHover ? 6 : 3} />;
                   }
                   if (obj.type === 'landing' && obj.points) {
-                    return <polygon key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill={picked ? SELECT_FILL : 'rgba(120,144,156,0.25)'} stroke={picked ? SELECT_STROKE : '#546e7a'} strokeWidth={picked ? 4 : 2} />;
+                    const ink = obj.fill
+                      ? paintStyle(obj.fill, picked, eraseHover)
+                      : { fill: picked ? SELECT_FILL : 'rgba(120,144,156,0.25)', stroke: picked ? SELECT_STROKE : '#546e7a' };
+                    return <polygon key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill={ink.fill} stroke={ink.stroke} strokeWidth={picked ? 4 : 2} />;
                   }
                   if (obj.type === 'flight') {
                     const corners = flightCorners(obj, drawScale);
@@ -3205,6 +3302,7 @@ export default function FloorPlanWorkspace({
                     const w = (Number(obj.wIn) || 0) * drawScale;
                     const h = (Number(obj.dIn) || 0) * drawScale;
                     const rot = Number(obj.rotation) || 0;
+                    const ink = paintStyle(obj.fill, picked, eraseHover);
                     return (
                       <rect
                         key={obj.id}
@@ -3213,8 +3311,8 @@ export default function FloorPlanWorkspace({
                         width={w}
                         height={h}
                         transform={`rotate(${rot} ${(obj.x || 0) + w / 2} ${(obj.y || 0) + h / 2})`}
-                        fill={picked ? SELECT_FILL : 'rgba(58,61,70,0.08)'}
-                        stroke={eraseHover ? '#c62828' : picked ? SELECT_STROKE : PLAN_INK}
+                        fill={ink.fill}
+                        stroke={ink.stroke}
                         strokeWidth={picked || eraseHover ? 3 : 1.5}
                       />
                     );
@@ -3227,6 +3325,7 @@ export default function FloorPlanWorkspace({
                           const w = (Number(child.wIn) || 0) * drawScale;
                           const h = (Number(child.dIn) || 0) * drawScale;
                           const rot = Number(child.rotation) || 0;
+                          const ink = paintStyle(child.fill, picked, eraseHover);
                           return (
                             <rect
                               key={child.id}
@@ -3235,8 +3334,8 @@ export default function FloorPlanWorkspace({
                               width={w}
                               height={h}
                               transform={`rotate(${rot} ${(child.x || 0) + w / 2} ${(child.y || 0) + h / 2})`}
-                              fill={picked ? SELECT_FILL : 'rgba(58,61,70,0.08)'}
-                              stroke={eraseHover ? '#c62828' : picked ? SELECT_STROKE : PLAN_INK}
+                              fill={ink.fill}
+                              stroke={ink.stroke}
                               strokeWidth={picked || eraseHover ? 3 : 1.5}
                             />
                           );
@@ -3540,6 +3639,19 @@ export default function FloorPlanWorkspace({
                             </g>
                           );
                         }
+                        if (obj.type === 'shape' && obj.points) {
+                          const moved = obj.points.map((point) => `${point.x + dx},${point.y + dy}`).join(' ');
+                          return (
+                            <polygon
+                              key={`ghost-${obj.id}`}
+                              points={moved}
+                              fill={obj.fill || SELECT_FILL}
+                              stroke={SELECT_STROKE}
+                              strokeWidth={2}
+                              strokeDasharray="6 4"
+                            />
+                          );
+                        }
                         return null;
                       })}
                       <circle cx={placeCopy.cursor.x} cy={placeCopy.cursor.y} r={handle} fill={SELECT_STROKE} />
@@ -3570,6 +3682,7 @@ export default function FloorPlanWorkspace({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
+                flexWrap: 'wrap',
                 gap: 1.5,
                 px: 1.5,
                 py: 0.75,
@@ -3586,6 +3699,30 @@ export default function FloorPlanWorkspace({
               >
                 {measureReadout}
               </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }} role="group" aria-label="Paint">
+                {PAINTS.map((swatch) => (
+                  <Box
+                    key={swatch.id}
+                    component="button"
+                    type="button"
+                    aria-label={swatch.label}
+                    title={swatch.label}
+                    onClick={() => applyPaint(swatch.value)}
+                    sx={{
+                      width: 18,
+                      height: 18,
+                      p: 0,
+                      borderRadius: '50%',
+                      cursor: 'pointer',
+                      bgcolor: swatch.value || '#fff',
+                      backgroundImage: swatch.value
+                        ? undefined
+                        : 'linear-gradient(135deg, transparent 46%, #c62828 46%, #c62828 54%, transparent 54%)',
+                      boxShadow: paint === swatch.value ? '0 0 0 2px #106a9b' : 'inset 0 0 0 1px rgba(0,0,0,0.25)',
+                    }}
+                  />
+                ))}
+              </Box>
               <Box
                 component="input"
                 value={vcb}

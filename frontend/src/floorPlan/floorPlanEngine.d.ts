@@ -41,6 +41,8 @@ export type PlanObject = {
   treadCount?: number;
   rotation?: number;
   mountingEdges?: number[];
+  /** Solid paint. Empty means an outline only. */
+  fill?: string;
   hardware?: Array<{ code: string; qty: number }>;
   fittingKind?: string;
   sharedKey?: string;
