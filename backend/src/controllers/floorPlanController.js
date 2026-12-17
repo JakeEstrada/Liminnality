@@ -247,6 +247,16 @@ function sanitizeSheetScale(raw) {
   return Math.min(6, Math.max(0.25, value));
 }
 
+function sanitizeSheetOrigin(raw) {
+  const limit = 20000;
+  const x = finite(raw?.x) || 0;
+  const y = finite(raw?.y) || 0;
+  return {
+    x: Math.max(-limit, Math.min(limit, x)),
+    y: Math.max(-limit, Math.min(limit, y)),
+  };
+}
+
 function serializePlan(plan) {
   const doc = plan.toObject ? plan.toObject() : plan;
   return {
@@ -256,6 +266,7 @@ function serializePlan(plan) {
     background: doc.background || null,
     calibration: doc.calibration || null,
     sheetScale: sanitizeSheetScale(doc.sheetScale),
+    sheetOrigin: sanitizeSheetOrigin(doc.sheetOrigin),
     objects: doc.objects || [],
     supplies: doc.supplies || [],
     updatedAt: doc.updatedAt,
@@ -388,6 +399,10 @@ async function updatePlan(req, res) {
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'sheetScale')) {
       plan.sheetScale = sanitizeSheetScale(req.body.sheetScale);
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'sheetOrigin')) {
+      plan.sheetOrigin = sanitizeSheetOrigin(req.body.sheetOrigin);
+      plan.markModified('sheetOrigin');
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'objects')) {
       plan.objects = sanitizeObjects(req.body.objects);

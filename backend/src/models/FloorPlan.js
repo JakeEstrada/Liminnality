@@ -27,6 +27,10 @@ const floorPlanSchema = new mongoose.Schema(
       type: Number,
       default: 1,
     },
+    sheetOrigin: {
+      x: { type: Number, default: 0 },
+      y: { type: Number, default: 0 },
+    },
     objects: {
       type: [mongoose.Schema.Types.Mixed],
       default: [],

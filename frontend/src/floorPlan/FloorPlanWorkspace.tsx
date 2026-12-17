@@ -124,6 +124,7 @@ type PlanRecord = {
   } | null;
   calibration: { a: Point; b: Point; inches: number } | null;
   sheetScale?: number;
+  sheetOrigin?: { x?: number; y?: number } | null;
   objects: PlanObject[];
   supplies?: Array<{ key: string; qty: number }>;
 };
@@ -259,10 +260,27 @@ function viewPoint(event: { clientX: number; clientY: number }, svg: SVGSVGEleme
   };
 }
 
-function planPoint(event: { clientX: number; clientY: number }, svg: SVGSVGElement, scale = 1) {
+function planPoint(
+  event: { clientX: number; clientY: number },
+  svg: SVGSVGElement,
+  scale = 1,
+  origin?: Point,
+) {
   const pt = viewPoint(event, svg);
-  if (!(scale > 0) || Math.abs(scale - 1) < 1e-6) return pt;
-  return { x: pt.x / scale, y: pt.y / scale };
+  const x = pt.x - (origin?.x || 0);
+  const y = pt.y - (origin?.y || 0);
+  if (!(scale > 0) || Math.abs(scale - 1) < 1e-6) return { x, y };
+  return { x: x / scale, y: y / scale };
+}
+
+function sheetOriginOf(raw?: { x?: number; y?: number } | null): Point {
+  const limit = 20000;
+  const x = Number(raw?.x);
+  const y = Number(raw?.y);
+  return {
+    x: Number.isFinite(x) ? Math.max(-limit, Math.min(limit, x)) : 0,
+    y: Number.isFinite(y) ? Math.max(-limit, Math.min(limit, y)) : 0,
+  };
 }
 
 function withPostNames(objects: PlanObject[]) {
@@ -902,6 +920,8 @@ export default function FloorPlanWorkspace({
   const [view, setView] = useState({ x: -40, y: -40, w: 1400, h: 900 });
   const [sheetScale, setSheetScale] = useState(1);
   const sheetScaleRef = useRef(1);
+  const [sheetOrigin, setSheetOrigin] = useState<Point>({ x: 0, y: 0 });
+  const sheetOriginRef = useRef<Point>({ x: 0, y: 0 });
   const [bg, setBg] = useState<{ url: string; width: number; height: number; pages: number } | null>(null);
   const [bgFailed, setBgFailed] = useState(false);
   const [pageCells, setPageCells] = useState<PageCell[]>([]);
@@ -972,6 +992,7 @@ export default function FloorPlanWorkspace({
   const profileRef = useRef(railProfile);
   objectsRef.current = objects;
   sheetScaleRef.current = sheetScale;
+  sheetOriginRef.current = sheetOrigin;
   railRef.current = railDraft;
   profileRef.current = railProfile;
 
@@ -1000,6 +1021,7 @@ export default function FloorPlanWorkspace({
           setSheetObjects(named);
           setCalibration(first.calibration || null);
           setSheetScale(clampSheetScale(first.sheetScale || 1));
+          setSheetOrigin(sheetOriginOf(first.sheetOrigin));
           setBackground(first.background || null);
           setName(first.name || '');
           setSupplies(Array.isArray(first.supplies) ? first.supplies : []);
@@ -1062,6 +1084,7 @@ export default function FloorPlanWorkspace({
           name: draft.name,
           calibration: draft.calibration,
           sheetScale: draft.sheetScale,
+          sheetOrigin: draft.sheetOrigin,
           objects: objectsRef.current,
           background: draft.background,
           supplies: draft.supplies,
@@ -1089,10 +1112,11 @@ export default function FloorPlanWorkspace({
     name: '',
     calibration: null as PlanRecord['calibration'],
     sheetScale: 1,
+    sheetOrigin: { x: 0, y: 0 } as Point,
     background: null as PlanRecord['background'],
     supplies: [] as Array<{ key: string; qty: number }>,
   });
-  draftRef.current = { dirty, jobId, activeId, name, calibration, sheetScale, background, supplies };
+  draftRef.current = { dirty, jobId, activeId, name, calibration, sheetScale, sheetOrigin, background, supplies };
   useEffect(() => () => {
     const draft = draftRef.current;
     if (!draft.dirty || !draft.jobId || !draft.activeId) return;
@@ -1100,6 +1124,7 @@ export default function FloorPlanWorkspace({
       name: draft.name,
       calibration: draft.calibration,
       sheetScale: draft.sheetScale,
+      sheetOrigin: draft.sheetOrigin,
       objects: objectsRef.current,
       background: draft.background,
       supplies: draft.supplies,
@@ -1306,6 +1331,7 @@ export default function FloorPlanWorkspace({
           setBackground(null);
           setCalibration(null);
           setSheetScale(1);
+          setSheetOrigin({ x: 0, y: 0 });
           setSupplies([]);
           setBg(null);
           setDirty(false);
@@ -1323,6 +1349,7 @@ export default function FloorPlanWorkspace({
       name,
       calibration,
       sheetScale: sheetScaleRef.current,
+      sheetOrigin: sheetOriginRef.current,
       objects: objectsRef.current,
       background,
       supplies,
@@ -1346,6 +1373,7 @@ export default function FloorPlanWorkspace({
     objectsRef.current = named;
     setCalibration(plan.calibration || null);
     setSheetScale(clampSheetScale(plan.sheetScale || 1));
+    setSheetOrigin(sheetOriginOf(plan.sheetOrigin));
     setBackground(plan.background || null);
     setName(plan.name || '');
     setSupplies(Array.isArray(plan.supplies) ? plan.supplies : []);
@@ -1404,7 +1432,12 @@ export default function FloorPlanWorkspace({
   function modelPoint(event: { clientX: number; clientY: number }) {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
-    return planPoint(event, svg, blankMode ? sheetScaleRef.current : 1);
+    return planPoint(
+      event,
+      svg,
+      blankMode ? sheetScaleRef.current : 1,
+      blankMode ? sheetOriginRef.current : undefined,
+    );
   }
 
   function nearestPost(pt: Point) {
@@ -1762,9 +1795,10 @@ export default function FloorPlanWorkspace({
     const bounds = selectionBounds(list, list.map((obj) => obj.id), drawScale);
     if (!bounds) return;
     const drawing = sheetScaleRef.current || 1;
+    const origin = sheetOriginRef.current;
     const vis = {
-      x: bounds.x * drawing,
-      y: bounds.y * drawing,
+      x: bounds.x * drawing + origin.x,
+      y: bounds.y * drawing + origin.y,
       w: bounds.w * drawing,
       h: bounds.h * drawing,
     };
@@ -2087,7 +2121,17 @@ export default function FloorPlanWorkspace({
         event.currentTarget.setPointerCapture(event.pointerId);
         return;
       }
-      if (!hit) return;
+      if (!hit) {
+        dragRef.current = {
+          kind: blankMode ? 'pan-grid' : 'pan',
+          last: { x: event.clientX, y: event.clientY },
+          originX: event.clientX,
+          originY: event.clientY,
+          moved: false,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
       dragRef.current = {
         kind: 'pending-move',
         id: hit.id,
@@ -2390,13 +2434,23 @@ export default function FloorPlanWorkspace({
       showObjects(applyScale(drag.base, drag.ids, drag.anchor, factor));
       return;
     }
-    if (drag.kind === 'pan') {
+    if (drag.kind === 'pan' || drag.kind === 'pan-grid') {
       const svg = svgRef.current;
       if (!svg) return;
       const rect = svg.getBoundingClientRect();
       const dx = ((clientX - drag.last.x) / (rect.width || 1)) * view.w;
       const dy = ((clientY - drag.last.y) / (rect.height || 1)) * view.h;
       drag.last = { x: clientX, y: clientY };
+      if (drag.kind === 'pan-grid') {
+        const limit = 20000;
+        const next = {
+          x: Math.max(-limit, Math.min(limit, sheetOriginRef.current.x + dx)),
+          y: Math.max(-limit, Math.min(limit, sheetOriginRef.current.y + dy)),
+        };
+        sheetOriginRef.current = next;
+        setSheetOrigin(next);
+        return;
+      }
       setView((current) => ({ ...current, x: current.x - dx, y: current.y - dy }));
       return;
     }
@@ -2486,6 +2540,11 @@ export default function FloorPlanWorkspace({
     }
     const drag = dragRef.current;
     if (drag?.kind === 'erase') erasedRef.current = new Set();
+    if (drag?.moved && drag.kind === 'pan-grid') {
+      setDirty(true);
+      setEditStamp((stamp) => stamp + 1);
+      ignoreClick.current = true;
+    }
     if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'scale' || drag.kind === 'rotate')) {
       if (drag.kind === 'object' && copyModeRef.current && drag.copyOrigin && drag.ids?.length) {
         const now = selectionCenter(objectsRef.current, drag.ids);
@@ -2726,6 +2785,7 @@ export default function FloorPlanWorkspace({
     objectsRef.current = [];
     setCalibration(null);
     setSheetScale(1);
+    setSheetOrigin({ x: 0, y: 0 });
     setBackground(null);
     setName(plan.name || '');
     setDirty(false);
@@ -3060,10 +3120,10 @@ export default function FloorPlanWorkspace({
   const showPieces = !background?.fileId || Boolean(bg) || bgFailed;
   const sheetUnits = blankMode ? blankUnits : drawScale;
   const paperScale = blankMode ? sheetScale : 1;
-  const modelLeft = Math.max(0, view.x / paperScale);
-  const modelTop = Math.max(0, view.y / paperScale);
-  const modelRight = Math.max(sheetExtent.w, (view.x + view.w) / paperScale);
-  const modelBottom = Math.max(sheetExtent.h, (view.y + view.h) / paperScale);
+  const modelLeft = (view.x - sheetOrigin.x) / paperScale;
+  const modelTop = (view.y - sheetOrigin.y) / paperScale;
+  const modelRight = Math.max(modelLeft + gridPitch, (view.x + view.w - sheetOrigin.x) / paperScale);
+  const modelBottom = Math.max(modelTop + gridPitch, (view.y + view.h - sheetOrigin.y) / paperScale);
   const blankDots = blankMode
     ? blankGridDots(
       Math.max(gridPitch, modelRight - modelLeft),
@@ -3283,7 +3343,7 @@ export default function FloorPlanWorkspace({
                     })}
                   </g>
                 )}
-                <g transform={blankMode ? `scale(${sheetScale})` : undefined}>
+                <g transform={blankMode ? `translate(${sheetOrigin.x} ${sheetOrigin.y}) scale(${sheetScale})` : undefined}>
                 {blankMode && blankDots.dots.map((dot, index) => (
                   <circle
                     key={`dot-${index}`}
@@ -3821,7 +3881,7 @@ export default function FloorPlanWorkspace({
                   variant="caption"
                   color="text.secondary"
                   sx={{ whiteSpace: 'nowrap' }}
-                  title="Ctrl+scroll resizes the grid and the drawing on the paper. The list on the left stays the same size. Hold Shift to place without snapping."
+                  title="Ctrl+scroll resizes the grid and the drawing on the paper. The list on the left stays the same size. With Move, drag empty space to slide the grid back into view. Hold Shift to place without snapping."
                 >
                   {`Paper ${Math.round(sheetScale * 100)}% · Shift ignores snap`}
                 </Typography>
