@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanObject } from '@paarth/floor-plan-engine';
-import { snapDraftPoint } from './cadDrafting';
+import { rectOriginForAim, snapDraftPoint } from './cadDrafting';
 
 const scale = 2.5;
 const pitch = 12 * scale;
@@ -17,6 +17,20 @@ function rect(partial: Partial<PlanObject> = {}): PlanObject {
     ...partial,
   } as PlanObject;
 }
+
+describe('rectOriginForAim', () => {
+  it('grows up and to the right when the pointer is in that direction', () => {
+    const start = { x: 100, y: 200 };
+    const origin = rectOriginForAim(start, { x: 140, y: 80 }, 48, 48);
+    expect(origin).toEqual({ x: 100, y: 152 });
+  });
+
+  it('keeps the first corner as the top-left when the pointer is down and right', () => {
+    const start = { x: 100, y: 200 };
+    const origin = rectOriginForAim(start, { x: 160, y: 260 }, 48, 36);
+    expect(origin).toEqual({ x: 100, y: 200 });
+  });
+});
 
 describe('snapDraftPoint', () => {
   it('locks to a rectangle corner even when a grid dot is closer', () => {

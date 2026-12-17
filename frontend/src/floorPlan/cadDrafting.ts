@@ -21,6 +21,24 @@ export function blankUnitsPerInch(scaleRatio = BLANK_SHEET.scaleRatio) {
   return BLANK_SHEET.unitsPerPrintedInch / scaleRatio;
 }
 
+/**
+ * A typed width/depth grows away from the first corner in the direction of the pointer.
+ * Stored rectangles keep a positive size, so a drag up or left moves the origin.
+ */
+export function rectOriginForAim(
+  start: Point,
+  aim: Point | null | undefined,
+  width: number,
+  depth: number,
+) {
+  const dx = (aim?.x ?? start.x) - start.x;
+  const dy = (aim?.y ?? start.y) - start.y;
+  return {
+    x: dx < 0 ? start.x - Math.abs(width) : start.x,
+    y: dy < 0 ? start.y - Math.abs(depth) : start.y,
+  };
+}
+
 export function parseInchPair(raw: string): { w: number; d: number } | null {
   const text = String(raw || '').trim().replace(/"/g, '');
   if (!text) return null;

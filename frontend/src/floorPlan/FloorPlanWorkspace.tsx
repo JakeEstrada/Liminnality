@@ -61,6 +61,7 @@ import {
   parseArrayCount,
   parseDegrees,
   parseInchPair,
+  rectOriginForAim,
   rectCorners,
   rectHit,
   rotateObjects,
@@ -1811,7 +1812,12 @@ export default function FloorPlanWorkspace({
         toast.error('Type width,depth in inches, like 42,10');
         return;
       }
-      placeRectangle(rectStart, pair.w, pair.d);
+      const aim = rectPreview || cursor;
+      placeRectangle(
+        rectOriginForAim(rectStart, aim, pair.w * drawScale, pair.d * drawScale),
+        pair.w,
+        pair.d,
+      );
       return;
     }
     const pair = parseInchPair(text);
@@ -2888,8 +2894,28 @@ export default function FloorPlanWorkspace({
     ) / drawScale
     : null;
 
+  const typedRectPair = tool === 'rect' && rectStart ? parseInchPair(vcb) : null;
+  const typedRectBox = typedRectPair
+    ? (() => {
+      const origin = rectOriginForAim(
+        rectStart,
+        rectPreview || cursor,
+        typedRectPair.w * drawScale,
+        typedRectPair.d * drawScale,
+      );
+      return {
+        x: origin.x,
+        y: origin.y,
+        w: typedRectPair.w * drawScale,
+        h: typedRectPair.d * drawScale,
+      };
+    })()
+    : null;
+
   let measureReadout = toolLabel;
-  if (rectStart && rectPreview) {
+  if (typedRectPair) {
+    measureReadout = `W ${formatMeasure(typedRectPair.w)}   D ${formatMeasure(typedRectPair.d)}`;
+  } else if (rectStart && rectPreview) {
     const wIn = Math.abs(rectPreview.x - rectStart.x) / drawScale;
     const dIn = Math.abs(rectPreview.y - rectStart.y) / drawScale;
     measureReadout = `W ${formatMeasure(wIn)}   D ${formatMeasure(dIn)}`;
@@ -3364,12 +3390,12 @@ export default function FloorPlanWorkspace({
                     style={{ pointerEvents: 'none' }}
                   />
                 )}
-                {rectStart && rectPreview && (
+                {rectStart && (typedRectBox || rectPreview) && (
                   <rect
-                    x={Math.min(rectStart.x, rectPreview.x)}
-                    y={Math.min(rectStart.y, rectPreview.y)}
-                    width={Math.abs(rectPreview.x - rectStart.x)}
-                    height={Math.abs(rectPreview.y - rectStart.y)}
+                    x={typedRectBox ? typedRectBox.x : Math.min(rectStart.x, rectPreview.x)}
+                    y={typedRectBox ? typedRectBox.y : Math.min(rectStart.y, rectPreview.y)}
+                    width={typedRectBox ? typedRectBox.w : Math.abs(rectPreview.x - rectStart.x)}
+                    height={typedRectBox ? typedRectBox.h : Math.abs(rectPreview.y - rectStart.y)}
                     fill="rgba(58,61,70,0.08)"
                     stroke={PLAN_INK}
                     strokeDasharray="6 4"
