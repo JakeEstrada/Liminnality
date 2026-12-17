@@ -480,7 +480,7 @@ function alignPosts(list: PlanObject[], x: number, y: number, threshold: number,
 const PLAN_INK = '#3a3d46';
 
 const PAINTS: Array<{ id: string; label: string; value: string }> = [
-  { id: 'none', label: 'No fill', value: '' },
+  { id: 'none', label: 'No fill', value: 'none' },
   { id: 'black', label: 'Black', value: '#1c1c1c' },
   { id: 'white', label: 'White', value: '#ffffff' },
   { id: 'gray', label: 'Gray', value: '#90a4ae' },
@@ -494,9 +494,13 @@ const PAINTS: Array<{ id: string; label: string; value: string }> = [
 
 function paintStyle(fill: string | undefined, picked: boolean, eraseHover: boolean) {
   if (eraseHover) return { fill: '#ffcdd2', stroke: '#c62828' };
-  if (picked) return { fill: fill || SELECT_FILL, stroke: SELECT_STROKE };
-  if (fill) return { fill, stroke: fill.toLowerCase() === '#ffffff' ? PLAN_INK : fill };
-  return { fill: 'rgba(58,61,70,0.08)', stroke: PLAN_INK };
+  if (fill === 'none') {
+    return { fill: picked ? SELECT_FILL : 'rgba(58,61,70,0.08)', stroke: picked ? SELECT_STROKE : PLAN_INK };
+  }
+  const color = fill || '#ffffff';
+  if (picked) return { fill: color, stroke: SELECT_STROKE };
+  if (color.toLowerCase() === '#ffffff') return { fill: '#ffffff', stroke: PLAN_INK };
+  return { fill: color, stroke: color };
 }
 
 function withPaint(obj: PlanObject, color: string): PlanObject {
@@ -898,11 +902,13 @@ export default function FloorPlanWorkspace({
   const [jobFiles, setJobFiles] = useState<Array<{ _id: string; originalName?: string; mimetype?: string }>>([]);
   const [filePick, setFilePick] = useState('');
   const [vcb, setVcb] = useState('');
-  const [paint, setPaint] = useState('');
+  const [paint, setPaint] = useState('#ffffff');
   const [rectStart, setRectStart] = useState<Point | null>(null);
   const [rectPreview, setRectPreview] = useState<Point | null>(null);
   const [lineStart, setLineStart] = useState<Point | null>(null);
   const [linePreview, setLinePreview] = useState<Point | null>(null);
+  const lineOriginRef = useRef<Point | null>(null);
+  const lineChainRef = useRef<string[]>([]);
   const [measurePoints, setMeasurePoints] = useState<Point[]>([]);
   const [measureLive, setMeasureLive] = useState<Point | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
@@ -1227,6 +1233,8 @@ export default function FloorPlanWorkspace({
     setRectPreview(null);
     setLineStart(null);
     setLinePreview(null);
+    lineOriginRef.current = null;
+    lineChainRef.current = [];
     setMeasurePoints([]);
     setMeasureLive(null);
     setContextMenu(null);
@@ -1752,7 +1760,7 @@ export default function FloorPlanWorkspace({
       wIn,
       dIn,
       rotation: 0,
-      ...(paint ? { fill: paint } : {}),
+      fill: paint === 'none' ? 'none' : (paint || '#ffffff'),
     };
     const list = [...objectsRef.current, next];
     mutate(list);
@@ -1765,7 +1773,7 @@ export default function FloorPlanWorkspace({
   }
 
   function placeLine(start: Point, end: Point) {
-    if (Math.hypot(end.x - start.x, end.y - start.y) < 1) return;
+    if (Math.hypot(end.x - start.x, end.y - start.y) < 1) return false;
     const line: PlanObject = {
       id: uid(),
       type: 'wall',
@@ -1774,7 +1782,8 @@ export default function FloorPlanWorkspace({
       mountingEdges: [],
     };
     const split = applyLineSplits([...objectsRef.current, line], start, end, drawScale, uid);
-    const closed = closeLineQuad(split.objects, line.id, Math.max(1.25, drawScale * 0.12));
+    const closed = closeLineQuad(split.objects, line.id, Math.max(2, drawScale * 0.45));
+    const fill = paint === 'none' ? 'none' : (paint || '#ffffff');
     if (closed) {
       const rect = quadToRect(closed.points, drawScale);
       const shape: PlanObject = rect
@@ -1787,14 +1796,14 @@ export default function FloorPlanWorkspace({
           wIn: rect.wIn,
           dIn: rect.dIn,
           rotation: 0,
-          ...(paint ? { fill: paint } : {}),
+          fill,
         }
         : {
           id: uid(),
           type: 'shape',
           name: 'Shape',
           points: closed.points,
-          ...(paint ? { fill: paint } : {}),
+          fill,
         };
       const next = split.objects.filter((obj) => !closed.removeIds.includes(obj.id));
       next.push(shape);
@@ -1803,9 +1812,11 @@ export default function FloorPlanWorkspace({
       setHighlight([shape.id]);
       setLineStart(null);
       setLinePreview(null);
+      lineOriginRef.current = null;
+      lineChainRef.current = [];
       setVcb('');
       growSheetToFit(next);
-      return;
+      return true;
     }
     mutate(split.objects);
     if (split.createdIds.length) {
@@ -1815,10 +1826,12 @@ export default function FloorPlanWorkspace({
       setSelectedId(line.id);
       setHighlight([line.id]);
     }
-    setLineStart(null);
-    setLinePreview(null);
+    lineChainRef.current = [...lineChainRef.current, line.id];
+    setLineStart(end);
+    setLinePreview(end);
     setVcb('');
     growSheetToFit(split.objects);
+    return false;
   }
 
   function commitVcb() {
@@ -1948,12 +1961,19 @@ export default function FloorPlanWorkspace({
       return;
     }
     if (tool === 'line') {
-      const at = draftSnap(pt);
+      let at = draftSnap(pt);
       if (!lineStart) {
         setLineStart(at);
         setLinePreview(at);
+        lineOriginRef.current = at;
+        lineChainRef.current = [];
         setVcb('');
       } else {
+        const origin = lineOriginRef.current;
+        if (origin && lineChainRef.current.length >= 3) {
+          const reach = Math.max(snapThreshold(), drawScale * 0.75);
+          if (Math.hypot(at.x - origin.x, at.y - origin.y) <= reach) at = { x: origin.x, y: origin.y };
+        }
         placeLine(lineStart, at);
       }
       ignoreClick.current = true;
@@ -2826,6 +2846,8 @@ export default function FloorPlanWorkspace({
         setRectPreview(null);
         setLineStart(null);
         setLinePreview(null);
+        lineOriginRef.current = null;
+        lineChainRef.current = [];
         setMeasurePoints([]);
         setMeasureLive(null);
         setVcb('');
@@ -3236,7 +3258,7 @@ export default function FloorPlanWorkspace({
                     );
                   }
                   if (obj.type === 'wall' && obj.points) {
-                    return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : picked ? SELECT_STROKE : '#455a64'} strokeWidth={picked || eraseHover ? 6 : 3} />;
+                    return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : picked ? SELECT_STROKE : PLAN_INK} strokeWidth={picked || eraseHover ? 2.25 : 1.5} />;
                   }
                   if (obj.type === 'landing' && obj.points) {
                     const ink = obj.fill
@@ -3544,7 +3566,7 @@ export default function FloorPlanWorkspace({
                     x2={linePreview.x}
                     y2={linePreview.y}
                     stroke={PLAN_INK}
-                    strokeWidth={2}
+                    strokeWidth={1.5}
                     strokeDasharray="6 4"
                   />
                 )}
@@ -3714,10 +3736,10 @@ export default function FloorPlanWorkspace({
                       p: 0,
                       borderRadius: '50%',
                       cursor: 'pointer',
-                      bgcolor: swatch.value || '#fff',
-                      backgroundImage: swatch.value
-                        ? undefined
-                        : 'linear-gradient(135deg, transparent 46%, #c62828 46%, #c62828 54%, transparent 54%)',
+                      bgcolor: swatch.value === 'none' ? '#fff' : swatch.value,
+                      backgroundImage: swatch.value === 'none'
+                        ? 'linear-gradient(135deg, transparent 46%, #c62828 46%, #c62828 54%, transparent 54%)'
+                        : undefined,
                       boxShadow: paint === swatch.value ? '0 0 0 2px #106a9b' : 'inset 0 0 0 1px rgba(0,0,0,0.25)',
                     }}
                   />
