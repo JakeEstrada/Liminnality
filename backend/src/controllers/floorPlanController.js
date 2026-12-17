@@ -241,6 +241,12 @@ function sanitizeSupplies(raw) {
   }).filter(Boolean);
 }
 
+function sanitizeSheetScale(raw) {
+  const value = finite(raw);
+  if (value == null || value <= 0) return 1;
+  return Math.min(6, Math.max(0.25, value));
+}
+
 function serializePlan(plan) {
   const doc = plan.toObject ? plan.toObject() : plan;
   return {
@@ -249,6 +255,7 @@ function serializePlan(plan) {
     name: doc.name,
     background: doc.background || null,
     calibration: doc.calibration || null,
+    sheetScale: sanitizeSheetScale(doc.sheetScale),
     objects: doc.objects || [],
     supplies: doc.supplies || [],
     updatedAt: doc.updatedAt,
@@ -378,6 +385,9 @@ async function updatePlan(req, res) {
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'calibration')) {
       plan.calibration = sanitizeCalibration(req.body.calibration);
       plan.markModified('calibration');
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'sheetScale')) {
+      plan.sheetScale = sanitizeSheetScale(req.body.sheetScale);
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'objects')) {
       plan.objects = sanitizeObjects(req.body.objects);

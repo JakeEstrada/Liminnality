@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanObject, Point } from '@paarth/floor-plan-engine';
-import { closeLineQuad, quadToRect, rectOriginForAim, snapDraftPoint } from './cadDrafting';
+import {
+  blankGridDots,
+  clampSheetScale,
+  closeLineQuad,
+  quadToRect,
+  rectOriginForAim,
+  sheetScaleFromWheel,
+  snapDraftPoint,
+} from './cadDrafting';
 
 const scale = 2.5;
 const pitch = 12 * scale;
@@ -83,5 +91,25 @@ describe('snapDraftPoint', () => {
       { gridPitch: pitch, skipPoints: [bottomRight] },
     );
     expect(snapped).toMatchObject({ x: topRight.x, y: topRight.y, kind: 'vertex' });
+  });
+});
+
+describe('sheet scale', () => {
+  it('grows the drawing when the wheel scrolls up and shrinks it when the wheel scrolls down', () => {
+    expect(sheetScaleFromWheel(1, -80)).toBeGreaterThan(1);
+    expect(sheetScaleFromWheel(1, 80)).toBeLessThan(1);
+  });
+
+  it('keeps the fit between a quarter and six times', () => {
+    expect(clampSheetScale(0.01)).toBe(0.25);
+    expect(clampSheetScale(20)).toBe(6);
+    expect(clampSheetScale(Number.NaN)).toBe(1);
+  });
+
+  it('draws grid dots from the visible window without moving the origin', () => {
+    const { dots, pitch } = blankGridDots(60, 30, 12, 2.5, { x: 30, y: 0 });
+    expect(pitch).toBe(30);
+    expect(dots.some((dot) => dot.x === 0)).toBe(false);
+    expect(dots.some((dot) => dot.x === 30 && dot.y === 0)).toBe(true);
   });
 });

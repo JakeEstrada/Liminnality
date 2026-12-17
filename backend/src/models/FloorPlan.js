@@ -23,6 +23,10 @@ const floorPlanSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+    sheetScale: {
+      type: Number,
+      default: 1,
+    },
     objects: {
       type: [mongoose.Schema.Types.Mixed],
       default: [],

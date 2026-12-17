@@ -21,6 +21,21 @@ export function blankUnitsPerInch(scaleRatio = BLANK_SHEET.scaleRatio) {
   return BLANK_SHEET.unitsPerPrintedInch / scaleRatio;
 }
 
+export const SHEET_SCALE_MIN = 0.25;
+export const SHEET_SCALE_MAX = 6;
+
+/** Paper fit. 1 draws at the normal sheet size. The hardware list is not scaled. */
+export function clampSheetScale(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  return Math.min(SHEET_SCALE_MAX, Math.max(SHEET_SCALE_MIN, value));
+}
+
+/** Scroll up (negative deltaY) makes the drawing larger on the paper. */
+export function sheetScaleFromWheel(current: number, deltaY: number) {
+  const delta = Math.max(-90, Math.min(90, deltaY));
+  return clampSheetScale(current * Math.exp(-delta * 0.0015));
+}
+
 /**
  * A typed width/depth grows away from the first corner in the direction of the pointer.
  * Stored rectangles keep a positive size, so a drag up or left moves the origin.
@@ -554,22 +569,40 @@ export function createGroup(objects: PlanObject[], ids: string[], makeId: () => 
   return { objects: [...rest, group], groupId: group.id };
 }
 
-export function blankGridDots(extentW: number, extentH: number, spacingIn: number, unitsPerInch: number) {
-  const pitch = spacingIn * unitsPerInch;
+export function blankGridDots(
+  extentW: number,
+  extentH: number,
+  spacingIn: number,
+  unitsPerInch: number,
+  windowOrigin?: Point,
+) {
+  const base = spacingIn * unitsPerInch;
   const majorEvery = 5;
   const dots: Array<{ x: number; y: number; major: boolean }> = [];
-  const cols = Math.ceil(extentW / pitch) + 1;
-  const rows = Math.ceil(extentH / pitch) + 1;
-  for (let i = 0; i < cols; i += 1) {
-    for (let j = 0; j < rows; j += 1) {
+  if (!(base > 0) || !(extentW > 0) || !(extentH > 0)) return { dots, pitch: base || 0 };
+  const originX = windowOrigin?.x || 0;
+  const originY = windowOrigin?.y || 0;
+  let skip = 1;
+  const cols = Math.max(1, Math.ceil(extentW / base));
+  const rows = Math.max(1, Math.ceil(extentH / base));
+  while ((cols / skip) * (rows / skip) > 8000) skip += 1;
+  const pitch = base * skip;
+  const startCol = Math.max(0, Math.floor(originX / pitch));
+  const startRow = Math.max(0, Math.floor(originY / pitch));
+  const endCol = Math.max(startCol, Math.ceil((originX + extentW) / pitch));
+  const endRow = Math.max(startRow, Math.ceil((originY + extentH) / pitch));
+  for (let i = startCol; i <= endCol; i += 1) {
+    for (let j = startRow; j <= endRow; j += 1) {
+      const col = Math.round((i * pitch) / base);
+      const row = Math.round((j * pitch) / base);
       dots.push({
         x: i * pitch,
         y: j * pitch,
-        major: i % majorEvery === 0 && j % majorEvery === 0,
+        major: col % majorEvery === 0 && row % majorEvery === 0,
       });
     }
   }
-  return { dots, pitch };
+  return { dots, pitch: base };
 }
 
 function pointKey(point: Point, eps: number) {

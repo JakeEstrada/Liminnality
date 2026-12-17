@@ -54,6 +54,7 @@ import {
   blankGridPitch,
   blankUnitsPerInch,
   BLANK_SHEET,
+  clampSheetScale,
   createGroup,
   formatMeasure,
   isDraftingShape,
@@ -68,6 +69,7 @@ import {
   rectHit,
   rotateObjects,
   selectionBounds,
+  sheetScaleFromWheel,
   snapDraftPoint,
   snapOffsetToCorners,
 } from './cadDrafting';
@@ -121,6 +123,7 @@ type PlanRecord = {
     height?: number | null;
   } | null;
   calibration: { a: Point; b: Point; inches: number } | null;
+  sheetScale?: number;
   objects: PlanObject[];
   supplies?: Array<{ key: string; qty: number }>;
 };
@@ -239,7 +242,7 @@ function nextRailLabel(objects: PlanObject[]) {
   return `Rail ${used.size + 1}`;
 }
 
-function planPoint(event: { clientX: number; clientY: number }, svg: SVGSVGElement) {
+function viewPoint(event: { clientX: number; clientY: number }, svg: SVGSVGElement) {
   const ctm = svg.getScreenCTM();
   if (ctm) {
     const point = svg.createSVGPoint();
@@ -254,6 +257,12 @@ function planPoint(event: { clientX: number; clientY: number }, svg: SVGSVGEleme
     x: box.x + ((event.clientX - rect.left) / (rect.width || 1)) * box.width,
     y: box.y + ((event.clientY - rect.top) / (rect.height || 1)) * box.height,
   };
+}
+
+function planPoint(event: { clientX: number; clientY: number }, svg: SVGSVGElement, scale = 1) {
+  const pt = viewPoint(event, svg);
+  if (!(scale > 0) || Math.abs(scale - 1) < 1e-6) return pt;
+  return { x: pt.x / scale, y: pt.y / scale };
 }
 
 function withPostNames(objects: PlanObject[]) {
@@ -891,6 +900,8 @@ export default function FloorPlanWorkspace({
   const [railProfile, setRailProfile] = useState('');
   const [fittingKind, setFittingKind] = useState('');
   const [view, setView] = useState({ x: -40, y: -40, w: 1400, h: 900 });
+  const [sheetScale, setSheetScale] = useState(1);
+  const sheetScaleRef = useRef(1);
   const [bg, setBg] = useState<{ url: string; width: number; height: number; pages: number } | null>(null);
   const [bgFailed, setBgFailed] = useState(false);
   const [pageCells, setPageCells] = useState<PageCell[]>([]);
@@ -930,6 +941,7 @@ export default function FloorPlanWorkspace({
   const copyModeRef = useRef(false);
   const copyTapRef = useRef(false);
   const shiftRef = useRef(false);
+  const lastClientRef = useRef<{ x: number; y: number } | null>(null);
   const railContinueRef = useRef<Point | null>(null);
   const lastPointerRef = useRef<Point | null>(null);
   copyModeRef.current = copyMode;
@@ -959,6 +971,7 @@ export default function FloorPlanWorkspace({
   const railRef = useRef(railDraft);
   const profileRef = useRef(railProfile);
   objectsRef.current = objects;
+  sheetScaleRef.current = sheetScale;
   railRef.current = railDraft;
   profileRef.current = railProfile;
 
@@ -986,6 +999,7 @@ export default function FloorPlanWorkspace({
           setObjects(named);
           setSheetObjects(named);
           setCalibration(first.calibration || null);
+          setSheetScale(clampSheetScale(first.sheetScale || 1));
           setBackground(first.background || null);
           setName(first.name || '');
           setSupplies(Array.isArray(first.supplies) ? first.supplies : []);
@@ -1047,6 +1061,7 @@ export default function FloorPlanWorkspace({
         const response = await trackFloorPlanSave(api.patch(`/jobs/${draft.jobId}/floor-plans/${draft.activeId}`, {
           name: draft.name,
           calibration: draft.calibration,
+          sheetScale: draft.sheetScale,
           objects: objectsRef.current,
           background: draft.background,
           supplies: draft.supplies,
@@ -1073,16 +1088,18 @@ export default function FloorPlanWorkspace({
     activeId: null as string | null,
     name: '',
     calibration: null as PlanRecord['calibration'],
+    sheetScale: 1,
     background: null as PlanRecord['background'],
     supplies: [] as Array<{ key: string; qty: number }>,
   });
-  draftRef.current = { dirty, jobId, activeId, name, calibration, background, supplies };
+  draftRef.current = { dirty, jobId, activeId, name, calibration, sheetScale, background, supplies };
   useEffect(() => () => {
     const draft = draftRef.current;
     if (!draft.dirty || !draft.jobId || !draft.activeId) return;
     trackFloorPlanSave(api.patch(`/jobs/${draft.jobId}/floor-plans/${draft.activeId}`, {
       name: draft.name,
       calibration: draft.calibration,
+      sheetScale: draft.sheetScale,
       objects: objectsRef.current,
       background: draft.background,
       supplies: draft.supplies,
@@ -1288,6 +1305,7 @@ export default function FloorPlanWorkspace({
           setName('');
           setBackground(null);
           setCalibration(null);
+          setSheetScale(1);
           setSupplies([]);
           setBg(null);
           setDirty(false);
@@ -1304,6 +1322,7 @@ export default function FloorPlanWorkspace({
     const response = await trackFloorPlanSave(api.patch(`/jobs/${jobId}/floor-plans/${planId}`, {
       name,
       calibration,
+      sheetScale: sheetScaleRef.current,
       objects: objectsRef.current,
       background,
       supplies,
@@ -1326,6 +1345,7 @@ export default function FloorPlanWorkspace({
     setSheetObjects(named);
     objectsRef.current = named;
     setCalibration(plan.calibration || null);
+    setSheetScale(clampSheetScale(plan.sheetScale || 1));
     setBackground(plan.background || null);
     setName(plan.name || '');
     setSupplies(Array.isArray(plan.supplies) ? plan.supplies : []);
@@ -1374,9 +1394,17 @@ export default function FloorPlanWorkspace({
 
   function planUnits(pixels: number) {
     const ctm = svgRef.current?.getScreenCTM();
-    if (ctm && Math.abs(ctm.a) > 0.0001) return pixels / Math.abs(ctm.a);
+    const viewUnits = ctm && Math.abs(ctm.a) > 0.0001
+      ? pixels / Math.abs(ctm.a)
+      : (svgRef.current ? (pixels * view.w) / (svgRef.current.clientWidth || 1) : pixels);
+    const drawing = blankMode ? sheetScaleRef.current : 1;
+    return drawing > 0 ? viewUnits / drawing : viewUnits;
+  }
+
+  function modelPoint(event: { clientX: number; clientY: number }) {
     const svg = svgRef.current;
-    return svg ? (pixels * view.w) / (svg.clientWidth || 1) : pixels;
+    if (!svg) return { x: 0, y: 0 };
+    return planPoint(event, svg, blankMode ? sheetScaleRef.current : 1);
   }
 
   function nearestPost(pt: Point) {
@@ -1466,6 +1494,7 @@ export default function FloorPlanWorkspace({
   }
 
   function draftSnap(pt: Point, ignoreIds?: string[], skipPoints?: Point[]) {
+    if (shiftRef.current) return { x: pt.x, y: pt.y, kind: 'free' as const };
     const threshold = snapThreshold();
     const rail = snapped(pt);
     if (rail.snap) return { x: rail.x, y: rail.y, kind: 'post' as const };
@@ -1546,7 +1575,7 @@ export default function FloorPlanWorkspace({
   function placePost(pt: Point) {
     const w = Number(postDraft.w);
     const name = nextPostLabel(objectsRef.current);
-    const lined = linedUp(pt.x, pt.y);
+    const lined = shiftRef.current ? { x: pt.x, y: pt.y, guides: [] as AlignGuide[] } : linedUp(pt.x, pt.y);
     const placed = {
       id: uid(),
       type: 'post',
@@ -1597,7 +1626,9 @@ export default function FloorPlanWorkspace({
     if (!svg) return pixels;
     const rect = svg.getBoundingClientRect();
     const width = svg.viewBox.baseVal.width || view.w || 1;
-    return Math.max(12, (pixels / (rect.width || 1)) * width);
+    const viewUnits = Math.max(12, (pixels / (rect.width || 1)) * width);
+    const drawing = blankMode ? sheetScaleRef.current : 1;
+    return drawing > 0 ? viewUnits / drawing : viewUnits;
   }
 
   function postHit(post: PlanObject, pt: Point, pad: number) {
@@ -1696,7 +1727,7 @@ export default function FloorPlanWorkspace({
   function onContextMenu(event: React.MouseEvent<SVGSVGElement>) {
     event.preventDefault();
     if (!svgRef.current) return;
-    const hit = hitTest(planPoint(event, svgRef.current));
+    const hit = hitTest(modelPoint(event));
     const chosen = highlight.length ? highlight : (selectedId ? [selectedId] : []);
     const drafting = objectsRef.current.filter((obj) => isDraftingShape(obj) && (
       hit && chosen.includes(hit.id) ? chosen.includes(obj.id) : (hit ? obj.id === hit.id : chosen.includes(obj.id))
@@ -1730,23 +1761,30 @@ export default function FloorPlanWorkspace({
     if (background?.fileId) return;
     const bounds = selectionBounds(list, list.map((obj) => obj.id), drawScale);
     if (!bounds) return;
-    const needW = Math.max(BLANK_SHEET.gridWidth, bounds.x + bounds.w + blankUnitsPerInch() * 24);
-    const needH = Math.max(BLANK_SHEET.gridHeight, Math.abs(Math.min(0, bounds.y)) + bounds.h + blankUnitsPerInch() * 24);
+    const drawing = sheetScaleRef.current || 1;
+    const vis = {
+      x: bounds.x * drawing,
+      y: bounds.y * drawing,
+      w: bounds.w * drawing,
+      h: bounds.h * drawing,
+    };
+    const needW = Math.max(BLANK_SHEET.gridWidth, vis.x + vis.w + blankUnitsPerInch() * 24);
+    const needH = Math.max(BLANK_SHEET.gridHeight, Math.abs(Math.min(0, vis.y)) + vis.h + blankUnitsPerInch() * 24);
     setSheetExtent((current) => (
       needW > current.w || needH > current.h
         ? { w: Math.max(current.w, needW), h: Math.max(current.h, needH) }
         : current
     ));
     setView((current) => {
-      if (bounds.x + bounds.w < current.x + current.w && bounds.y + bounds.h < current.y + current.h && bounds.x > current.x && bounds.y > current.y) {
+      if (vis.x + vis.w < current.x + current.w && vis.y + vis.h < current.y + current.h && vis.x > current.x && vis.y > current.y) {
         return current;
       }
       const pad = blankUnitsPerInch() * 18;
       return {
-        x: Math.min(current.x, bounds.x - pad),
-        y: Math.min(current.y, bounds.y - pad),
-        w: Math.max(current.w, bounds.w + pad * 2),
-        h: Math.max(current.h, bounds.h + pad * 2),
+        x: Math.min(current.x, vis.x - pad),
+        y: Math.min(current.y, vis.y - pad),
+        w: Math.max(current.w, vis.w + pad * 2),
+        h: Math.max(current.h, vis.h + pad * 2),
       };
     });
   }
@@ -1921,9 +1959,10 @@ export default function FloorPlanWorkspace({
 
   function onPointerDown(event: React.PointerEvent<SVGSVGElement>) {
     if (!svgRef.current || event.button === 2) return;
+    shiftRef.current = event.shiftKey;
     setEditingIds([]);
     event.currentTarget.focus();
-    const pt = planPoint(event, svgRef.current);
+    const pt = modelPoint(event);
     if (event.button === 1 || tool === 'pan') {
       dragRef.current = {
         kind: 'pan',
@@ -1972,7 +2011,7 @@ export default function FloorPlanWorkspace({
         const origin = lineOriginRef.current;
         if (origin && lineChainRef.current.length >= 3) {
           const reach = Math.max(snapThreshold(), drawScale * 0.75);
-          if (Math.hypot(at.x - origin.x, at.y - origin.y) <= reach) at = { x: origin.x, y: origin.y };
+          if (Math.hypot(at.x - origin.x, at.y - origin.y) <= reach) at = { ...at, x: origin.x, y: origin.y };
         }
         placeLine(lineStart, at);
       }
@@ -2254,10 +2293,15 @@ export default function FloorPlanWorkspace({
     }
     const placingPost = tool === 'newel' && drag?.kind !== 'object' && drag?.kind !== 'point' && drag?.kind !== 'pending-move';
     if (placingPost) {
-      const lined = linedUp(pt.x, pt.y);
-      const at = blankMode ? draftSnap({ x: lined.x, y: lined.y }) : { x: lined.x, y: lined.y };
-      setCursor(at);
-      setGuides(lined.guides);
+      if (shiftRef.current) {
+        setCursor(pt);
+        hideGuides();
+      } else {
+        const lined = linedUp(pt.x, pt.y);
+        const at = blankMode ? draftSnap({ x: lined.x, y: lined.y }) : { x: lined.x, y: lined.y };
+        setCursor(at);
+        setGuides(lined.guides);
+      }
     } else if (tool === 'wall' || tool === 'curve' || tool === 'erase' || tool === 'rect' || tool === 'measure' || tool === 'select' || blankMode) {
       const at = draftSnap(pt);
       setCursor(at);
@@ -2362,6 +2406,13 @@ export default function FloorPlanWorkspace({
       if (drag.kind === 'object' && moving?.type === 'post' && drag.originObject && drag.anchor) {
         const rawX = drag.originObject.x + (pt.x - drag.anchor.x);
         const rawY = drag.originObject.y + (pt.y - drag.anchor.y);
+        if (shiftRef.current) {
+          const dx = rawX - (moving.x || 0);
+          const dy = rawY - (moving.y || 0);
+          hideGuides();
+          if (dx || dy) showObjects(shiftSelection(objectsRef.current, group, dx, dy));
+          return;
+        }
         const lined = linedUp(rawX, rawY, group);
         let dx = lined.x - (moving.x || 0);
         let dy = lined.y - (moving.y || 0);
@@ -2375,6 +2426,12 @@ export default function FloorPlanWorkspace({
       if (drag.kind === 'object' && (group.length > 1 || moving?.type === 'rect' || moving?.type === 'group')) {
         const rawDx = pt.x - drag.planLast.x;
         const rawDy = pt.y - drag.planLast.y;
+        if (shiftRef.current) {
+          hideGuides();
+          drag.planLast = pt;
+          if (rawDx || rawDy) showObjects(shiftSelection(objectsRef.current, group, rawDx, rawDy));
+          return;
+        }
         const snapped = snapOffsetToCorners(objectsRef.current, group, rawDx, rawDy, drawScale, planUnits(12), gridPitch);
         setGuides(snapped.guides);
         drag.planLast = { x: drag.planLast.x + snapped.dx, y: drag.planLast.y + snapped.dy };
@@ -2410,6 +2467,7 @@ export default function FloorPlanWorkspace({
 
   function onPointerMove(event: React.PointerEvent<SVGSVGElement>) {
     shiftRef.current = event.shiftKey;
+    lastClientRef.current = { x: event.clientX, y: event.clientY };
     pendingMove.current = { clientX: event.clientX, clientY: event.clientY };
     if (frameRef.current) return;
     frameRef.current = requestAnimationFrame(() => {
@@ -2417,7 +2475,7 @@ export default function FloorPlanWorkspace({
       const svg = svgRef.current;
       const pending = pendingMove.current;
       if (!svg || !pending) return;
-      flushMoveRef.current(planPoint(pending, svg), pending.clientX, pending.clientY);
+      flushMoveRef.current(modelPoint(pending), pending.clientX, pending.clientY);
     });
   }
 
@@ -2452,7 +2510,7 @@ export default function FloorPlanWorkspace({
       ignoreClick.current = true;
     }
     if (drag?.moved && (drag.kind === 'object' || drag.kind === 'point' || drag.kind === 'erase')) ignoreClick.current = true;
-    const pt = svgRef.current ? planPoint(event, svgRef.current) : null;
+    const pt = svgRef.current ? modelPoint(event) : null;
     if (railRef.current?.dragging && pt && railRef.current.rawStart) {
       const ends = updateRailDraft(pt);
       const samePost = Boolean(ends?.start.snap?.targetId && ends.start.snap.targetId === ends.end.snap?.targetId);
@@ -2504,11 +2562,12 @@ export default function FloorPlanWorkspace({
 
   function onClick(event: React.MouseEvent<SVGSVGElement>) {
     if (!svgRef.current) return;
+    shiftRef.current = event.shiftKey;
     if (ignoreClick.current) {
       ignoreClick.current = false;
       return;
     }
-    const pt = planPoint(event, svgRef.current);
+    const pt = modelPoint(event);
     if (tool === 'newel') {
       const hit = hitTest(pt);
       if (hit?.type === 'post') {
@@ -2618,8 +2677,17 @@ export default function FloorPlanWorkspace({
     const svg = svgRef.current;
     if (!svg) return;
     event.preventDefault();
-    const pt = planPoint(event, svg);
     const pixels = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 800 : event.deltaY;
+    if ((event.ctrlKey || event.metaKey) && blankMode) {
+      const next = sheetScaleFromWheel(sheetScaleRef.current, pixels);
+      if (Math.abs(next - sheetScaleRef.current) < 0.0005) return;
+      sheetScaleRef.current = next;
+      setSheetScale(next);
+      setDirty(true);
+      setEditStamp((stamp) => stamp + 1);
+      return;
+    }
+    const pt = viewPoint(event, svg);
     const delta = Math.max(-90, Math.min(90, pixels));
     const factor = Math.exp(delta * 0.001);
     setView((current) => {
@@ -2657,6 +2725,7 @@ export default function FloorPlanWorkspace({
     setSheetObjects([]);
     objectsRef.current = [];
     setCalibration(null);
+    setSheetScale(1);
     setBackground(null);
     setName(plan.name || '');
     setDirty(false);
@@ -2805,6 +2874,11 @@ export default function FloorPlanWorkspace({
       const point = lastPointerRef.current;
       if (point) updateRailDraft(point);
     },
+    resyncPointer: () => {
+      const client = lastClientRef.current;
+      if (!client || !svgRef.current) return;
+      flushMove(modelPoint({ clientX: client.x, clientY: client.y }), client.x, client.y);
+    },
     tool,
     hasWall: Boolean(wallDraft),
     hasSelection: Boolean(selectedId),
@@ -2824,6 +2898,11 @@ export default function FloorPlanWorkspace({
     syncRail: () => {
       const point = lastPointerRef.current;
       if (point) updateRailDraft(point);
+    },
+    resyncPointer: () => {
+      const client = lastClientRef.current;
+      if (!client || !svgRef.current) return;
+      flushMove(modelPoint({ clientX: client.x, clientY: client.y }), client.x, client.y);
     },
     tool,
     hasWall: Boolean(wallDraft),
@@ -2869,6 +2948,7 @@ export default function FloorPlanWorkspace({
         event.preventDefault();
       } else if (event.key === 'Shift') {
         shiftRef.current = true;
+        actionsRef.current.resyncPointer();
         actionsRef.current.syncRail();
       } else if (event.key === 'Control' && !event.repeat && actionsRef.current.tool === 'move') {
         copyTapRef.current = true;
@@ -2897,6 +2977,7 @@ export default function FloorPlanWorkspace({
     function onKeyUp(event: KeyboardEvent) {
       if (event.key === 'Shift') {
         shiftRef.current = false;
+        actionsRef.current.resyncPointer();
         actionsRef.current.syncRail();
         return;
       }
@@ -2978,8 +3059,19 @@ export default function FloorPlanWorkspace({
 
   const showPieces = !background?.fileId || Boolean(bg) || bgFailed;
   const sheetUnits = blankMode ? blankUnits : drawScale;
+  const paperScale = blankMode ? sheetScale : 1;
+  const modelLeft = Math.max(0, view.x / paperScale);
+  const modelTop = Math.max(0, view.y / paperScale);
+  const modelRight = Math.max(sheetExtent.w, (view.x + view.w) / paperScale);
+  const modelBottom = Math.max(sheetExtent.h, (view.y + view.h) / paperScale);
   const blankDots = blankMode
-    ? blankGridDots(sheetExtent.w, sheetExtent.h, BLANK_SHEET.spacingIn, sheetUnits)
+    ? blankGridDots(
+      Math.max(gridPitch, modelRight - modelLeft),
+      Math.max(gridPitch, modelBottom - modelTop),
+      BLANK_SHEET.spacingIn,
+      sheetUnits,
+      { x: modelLeft, y: modelTop },
+    )
     : { dots: [] as Array<{ x: number; y: number; major: boolean }>, pitch: 0 };
   const scheduleRows = blankMode ? hardwareTotals(objects).slice(0, 20) : [];
   const scheduleWidth = BLANK_SHEET.scheduleWidth;
@@ -3189,17 +3281,19 @@ export default function FloorPlanWorkspace({
                         />
                       );
                     })}
-                    {blankDots.dots.map((dot, index) => (
-                      <circle
-                        key={`dot-${index}`}
-                        cx={dot.x}
-                        cy={dot.y}
-                        r={dot.major ? 2.25 : 1.55}
-                        fill={dot.major ? '#3078a1' : '#90a7b7'}
-                      />
-                    ))}
                   </g>
                 )}
+                <g transform={blankMode ? `scale(${sheetScale})` : undefined}>
+                {blankMode && blankDots.dots.map((dot, index) => (
+                  <circle
+                    key={`dot-${index}`}
+                    cx={dot.x}
+                    cy={dot.y}
+                    r={dot.major ? 2.25 : 1.55}
+                    fill={dot.major ? '#3078a1' : '#90a7b7'}
+                    style={{ pointerEvents: 'none' }}
+                  />
+                ))}
                 {!blankMode && !background && (
                   <>
                     <defs>
@@ -3695,6 +3789,7 @@ export default function FloorPlanWorkspace({
                     </text>
                   </g>
                 )}
+                </g>
               </svg>
             </Box>
             <Box
@@ -3721,6 +3816,16 @@ export default function FloorPlanWorkspace({
               >
                 {measureReadout}
               </Typography>
+              {blankMode && (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ whiteSpace: 'nowrap' }}
+                  title="Ctrl+scroll resizes the grid and the drawing on the paper. The list on the left stays the same size. Hold Shift to place without snapping."
+                >
+                  {`Paper ${Math.round(sheetScale * 100)}% · Shift ignores snap`}
+                </Typography>
+              )}
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }} role="group" aria-label="Paint">
                 {PAINTS.map((swatch) => (
                   <Box
