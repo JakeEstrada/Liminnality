@@ -2862,18 +2862,6 @@ export default function FloorPlanWorkspace({
     }));
   }
 
-  function groupSelection() {
-    const ids = highlight.length ? highlight : (selectedId ? [selectedId] : []);
-    const result = createGroup(objectsRef.current, ids, uid);
-    if (!result) {
-      toast.error('Select rectangles to group');
-      return;
-    }
-    mutate(result.objects);
-    setSelectedId(result.groupId);
-    setHighlight([result.groupId]);
-  }
-
   function updatePost(id: string, patch: Partial<PlanObject>) {
     mutate(objectsRef.current.map((obj) => (obj.id === id ? { ...obj, ...patch } : obj)));
   }
@@ -3992,7 +3980,6 @@ export default function FloorPlanWorkspace({
             onPaint={applyPaint}
             onChange={updateSelected}
             onPoint={updateSelectedPoint}
-            onGroup={groupSelection}
           />
         </Box>
       )}
@@ -4723,7 +4710,7 @@ function TraySection({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <Box sx={{ borderBottom: '1px solid', borderColor: '#d5dde3' }}>
+    <Box sx={{ borderBottom: '1px solid', borderColor: 'divider' }}>
       <Box
         component="button"
         type="button"
@@ -4735,11 +4722,12 @@ function TraySection({
           alignItems: 'center',
           gap: 0.75,
           px: 1,
-          py: 0.55,
+          py: 0.45,
           border: 0,
+          borderRadius: 0,
           cursor: 'pointer',
-          bgcolor: open ? '#e7edf1' : '#f4f7f8',
-          color: '#162f47',
+          bgcolor: 'action.hover',
+          color: 'text.primary',
           font: 'inherit',
           fontSize: 12,
           fontWeight: 700,
@@ -4749,7 +4737,7 @@ function TraySection({
         <Box component="span" sx={{ width: 12, color: 'text.secondary' }}>{open ? '▾' : '▸'}</Box>
         {title}
       </Box>
-      {open && <Box sx={{ px: 1, py: 1 }}>{children}</Box>}
+      {open && <Box sx={{ px: 1, py: 0.75 }}>{children}</Box>}
     </Box>
   );
 }
@@ -4765,7 +4753,6 @@ function PlanTray({
   onPaint,
   onChange,
   onPoint,
-  onGroup,
 }: {
   objects: PlanObject[];
   selected: PlanObject | null;
@@ -4777,7 +4764,6 @@ function PlanTray({
   onPaint: (color: string) => void;
   onChange: (patch: Partial<PlanObject>) => void;
   onPoint: (index: number, patch: Record<string, unknown>) => void;
-  onGroup: () => void;
 }) {
   const groups = objects.filter((obj) => obj.type === 'group');
   const hardware = objects.filter((obj) => obj.type === 'post' || obj.type === 'rail');
@@ -4791,13 +4777,14 @@ function PlanTray({
         display: 'flex',
         flexDirection: 'column',
         border: '1px solid',
-        borderColor: '#c5ced6',
-        borderRadius: 1,
+        borderColor: 'divider',
+        borderRadius: 0,
         overflow: 'hidden',
-        bgcolor: '#f7f9fa',
+        bgcolor: 'background.paper',
+        color: 'text.primary',
       }}
     >
-      <Box sx={{ px: 1, py: 0.7, fontSize: 12, fontWeight: 700, color: '#162f47', bgcolor: '#e8eef2', borderBottom: '1px solid', borderColor: '#d5dde3' }}>
+      <Box sx={{ px: 1, py: 0.6, fontSize: 12, fontWeight: 700, bgcolor: 'action.hover', borderBottom: '1px solid', borderColor: 'divider' }}>
         Default Tray
       </Box>
       <Box sx={{ overflow: 'auto', flex: 1, minHeight: 0 }}>
@@ -4809,7 +4796,7 @@ function PlanTray({
           )}
         </TraySection>
         <TraySection title="Entities">
-          {objects.length === 0 && <Typography variant="body2" color="text.secondary">Nothing on the plan yet.</Typography>}
+          {objects.length === 0 && <Typography variant="caption" color="text.secondary">None</Typography>}
           {objects.map((obj) => (
             <Box
               key={obj.id}
@@ -4824,7 +4811,7 @@ function PlanTray({
                 cursor: 'pointer',
                 px: 0.75,
                 py: 0.35,
-                borderRadius: 0.5,
+                borderRadius: 0,
                 font: 'inherit',
                 fontSize: 13,
                 color: 'inherit',
@@ -4836,10 +4823,9 @@ function PlanTray({
             </Box>
           ))}
         </TraySection>
-        <TraySection title="Groups" defaultOpen={false}>
-          <Button size="small" variant="outlined" onClick={onGroup} sx={{ mb: groups.length ? 1 : 0 }}>Create group</Button>
+        <TraySection title="Groups" defaultOpen={groups.length > 0}>
           {groups.length === 0 && (
-            <Typography variant="body2" color="text.secondary">Select rectangles, then group them.</Typography>
+            <Typography variant="caption" color="text.secondary">None</Typography>
           )}
           {groups.map((obj) => (
             <Box
@@ -4855,7 +4841,7 @@ function PlanTray({
                 cursor: 'pointer',
                 px: 0.75,
                 py: 0.35,
-                borderRadius: 0.5,
+                borderRadius: 0,
                 font: 'inherit',
                 fontSize: 13,
                 color: 'inherit',
@@ -4935,32 +4921,31 @@ function HardwarePanel({
   return (
     <Box sx={embedded ? { p: 0 } : { width: { xs: '100%', md: 280 }, overflow: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
       {!embedded && <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Hardware sheet</Typography>}
-      {posts.length === 0 && <Typography variant="body2" sx={{ mt: 1 }}>No newels or rails yet.</Typography>}
+      {posts.length === 0 && <Typography variant="caption" color="text.secondary">No newels or rails yet.</Typography>}
       {[{ title: 'Newels', items: newels }, { title: 'Rails', items: rails }].map((section) => (
         section.items.length ? (
-          <Box key={section.title} sx={{ mt: 1.5 }}>
-            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>{section.title}</Typography>
+          <Box key={section.title} sx={{ mt: 0.5 }}>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pb: 0.25 }}>{section.title}</Typography>
             {section.items.map((post) => {
               const lines = (post.hardware || []).filter((line) => line.qty > 0 && line.code);
               const open = openIds.includes(post.id);
               const picked = post.id === selectedId;
               return (
-                <Box key={post.id} sx={{ mt: 0.5 }}>
+                <Box key={post.id} sx={{ borderTop: '1px solid', borderColor: 'divider' }}>
                   <Box
                     onClick={() => toggle(post.id)}
                     sx={{
                       display: 'flex',
                       alignItems: 'center',
                       gap: 0.75,
-                      px: 0.75,
+                      px: 0.5,
                       py: 0.4,
                       cursor: 'pointer',
-                      borderRadius: 0.75,
-                      bgcolor: picked ? 'rgba(255,224,130,0.28)' : 'transparent',
+                      bgcolor: picked ? 'action.selected' : 'transparent',
                     }}
                   >
                     <Typography variant="body2" sx={{ width: 12, color: 'text.secondary', lineHeight: 1 }}>{open ? '▾' : '▸'}</Typography>
-                    <Typography variant="body2" sx={{ fontWeight: 700 }}>{post.name || (post.type === 'rail' ? 'Rail' : 'Newel')}</Typography>
+                    <Typography variant="body2">{post.name || (post.type === 'rail' ? 'Rail' : 'Newel')}</Typography>
                   </Box>
                   {open && (
                     <Box sx={{ pl: 2.75, pb: 0.5 }}>
@@ -4985,12 +4970,23 @@ function HardwarePanel({
           </Box>
         ) : null
       ))}
-      <Typography variant="subtitle2" sx={{ fontWeight: 700, mt: 2 }}>Shop</Typography>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.25, mb: 0.25 }}>Shop</Typography>
       {SHOP_SUPPLIES.map((item) => {
         const qty = supplies.find((line) => line.key === item.key)?.qty || 0;
         return (
-          <Box key={item.key} sx={{ mt: 1.25 }}>
-            <Typography variant="body2" sx={{ mb: 0.5 }}>{item.label}</Typography>
+          <Box
+            key={item.key}
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1,
+              py: 0.45,
+              borderTop: '1px solid',
+              borderColor: 'divider',
+            }}
+          >
+            <Typography variant="body2" sx={{ fontSize: 12, lineHeight: 1.3 }}>{item.label}</Typography>
             <QtyField value={qty} onChange={(next) => onSupply(item.key, next)} />
           </Box>
         );
@@ -5076,24 +5072,22 @@ function QtyField({
   onChange: (next: number) => void;
 }) {
   const setQty = (qty: number) => onChange(Math.max(0, Math.min(9999, qty)));
-  const spin = {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    width: 28,
-    border: 0,
+  const step = {
+    width: 22,
+    height: 22,
     p: 0,
-    cursor: 'pointer',
-    color: 'text.secondary',
+    border: 0,
     bgcolor: 'transparent',
-    '&:hover': { bgcolor: 'action.hover', color: 'text.primary' },
+    color: 'inherit',
+    cursor: 'pointer',
+    font: 'inherit',
+    fontSize: 14,
+    lineHeight: 1,
+    '&:hover': { bgcolor: 'action.hover' },
   };
   return (
-    <Box sx={{ display: 'inline-flex', alignItems: 'stretch', height: 36, border: '1px solid', borderColor: 'divider', borderRadius: '4px', overflow: 'hidden', bgcolor: 'background.paper', flexShrink: 0 }}>
-      <Box sx={{ px: 1.25, display: 'flex', alignItems: 'center', borderRight: '1px solid', borderColor: 'divider', fontSize: 14 }}>
-        Qty
-      </Box>
+    <Box sx={{ display: 'inline-flex', alignItems: 'stretch', flexShrink: 0, border: '1px solid', borderColor: 'divider', borderRadius: 0 }}>
+      <Box component="button" type="button" aria-label="Decrease" onClick={() => setQty(value - 1)} sx={{ ...step, borderRight: '1px solid', borderColor: 'divider' }}>−</Box>
       <Box
         component="input"
         value={String(value)}
@@ -5104,24 +5098,19 @@ function QtyField({
           setQty(digits ? Number(digits) : 0);
         }}
         sx={{
-          width: 44,
+          width: 28,
+          height: 22,
           border: 0,
           outline: 0,
           bgcolor: 'transparent',
           color: 'inherit',
           font: 'inherit',
-          fontSize: 14,
-          px: 1,
+          fontSize: 12,
+          textAlign: 'center',
+          p: 0,
         }}
       />
-      <Box sx={{ display: 'flex', flexDirection: 'column', width: 28, borderLeft: '1px solid', borderColor: 'divider' }}>
-        <Box component="button" type="button" aria-label="Increase" onClick={() => setQty(value + 1)} sx={spin}>
-          <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 7 L6 1.5 L11 7" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
-        </Box>
-        <Box component="button" type="button" aria-label="Decrease" onClick={() => setQty(value - 1)} sx={{ ...spin, borderTop: '1px solid', borderColor: 'divider' }}>
-          <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1 L6 6.5 L11 1" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
-        </Box>
-      </Box>
+      <Box component="button" type="button" aria-label="Increase" onClick={() => setQty(value + 1)} sx={{ ...step, borderLeft: '1px solid', borderColor: 'divider' }}>+</Box>
     </Box>
   );
 }
