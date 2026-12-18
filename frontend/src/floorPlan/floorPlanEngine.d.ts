@@ -43,6 +43,9 @@ export type PlanObject = {
   mountingEdges?: number[];
   /** Solid paint. Empty means an outline only. */
   fill?: string;
+  /** Drawn lines: dotted, and a heavier weight (3 or 6). Omitted means a thin solid line. */
+  lineStyle?: 'solid' | 'dotted';
+  lineWeight?: number;
   hardware?: Array<{ code: string; qty: number }>;
   fittingKind?: string;
   sharedKey?: string;

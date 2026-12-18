@@ -5,6 +5,9 @@ import {
   arcMiddle,
   blankGridDots,
   clampSheetScale,
+  NEWEL_SIDE_IN,
+  newelHalf,
+  postHardwareLines,
   closeLineQuad,
   entityAreaSqIn,
   formatArea,
@@ -172,6 +175,30 @@ describe('snapDraftPoint', () => {
       { gridPitch: pitch, skipPoints: [bottomRight] },
     );
     expect(snapped).toMatchObject({ x: topRight.x, y: topRight.y, kind: 'vertex' });
+  });
+});
+
+describe('newel size and hardware', () => {
+  it('draws a newel as a 3.5 inch square that follows the drawing scale', () => {
+    const units = 2.5;
+    expect(newelHalf(units) * 2 / units).toBe(NEWEL_SIDE_IN);
+    expect(newelHalf(units) / 2).toBeCloseTo(newelHalf(units * 0.5));
+  });
+
+  it('builds the top and side kits, both with two white oak plugs', () => {
+    const top = postHardwareLines('top');
+    const side = postHardwareLines('side');
+    expect(top).toEqual([
+      { code: 'L.A.', qty: 2 },
+      { code: '.57N', qty: 2 },
+      { code: 'P.W.', qty: 2 },
+      { code: '1" W-O', qty: 2 },
+    ]);
+    expect(side).toEqual([
+      { code: 'L.B.', qty: 2 },
+      { code: '.57N', qty: 2 },
+      { code: '1" W-O', qty: 2 },
+    ]);
   });
 });
 

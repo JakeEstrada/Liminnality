@@ -36,6 +36,25 @@ export function sheetScaleFromWheel(current: number, deltaY: number) {
   return clampSheetScale(current * Math.exp(-delta * 0.0015));
 }
 
+/** A newel is a 3.5" square in the drawing, so paper zoom changes its size with everything else. */
+export const NEWEL_SIDE_IN = 3.5;
+
+export function newelHalf(unitsPerInch: number | null) {
+  const unit = unitsPerInch && unitsPerInch > 0 ? unitsPerInch : 1;
+  return (NEWEL_SIDE_IN / 2) * unit;
+}
+
+export type PostMount = 'top' | 'side';
+
+/** Top mount and side (half) mount. Both include two 1" white oak plugs. */
+export function postHardwareLines(mount: PostMount): Array<{ code: string; qty: number }> {
+  const plugs = { code: '1" W-O', qty: 2 };
+  if (mount === 'side') {
+    return [{ code: 'L.B.', qty: 2 }, { code: '.57N', qty: 2 }, plugs];
+  }
+  return [{ code: 'L.A.', qty: 2 }, { code: '.57N', qty: 2 }, { code: 'P.W.', qty: 2 }, plugs];
+}
+
 /** Ctrl + / Ctrl − : one step is 10%. */
 export function sheetScaleStep(current: number, direction: 1 | -1) {
   return clampSheetScale(direction > 0 ? current * 1.1 : current / 1.1);

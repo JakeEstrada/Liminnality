@@ -152,6 +152,9 @@ function sanitizeObject(raw) {
     const out = { ...base, points, mountingEdges };
     const name = String(raw.name || '').trim().slice(0, 40);
     if (name) out.name = name;
+    if (raw.lineStyle === 'dotted') out.lineStyle = 'dotted';
+    const weight = finite(raw.lineWeight);
+    if (weight === 3 || weight === 6) out.lineWeight = weight;
     return raw.type === 'landing' ? withFill(out, raw.fill) : out;
   }
   if (raw.type === 'shape') {

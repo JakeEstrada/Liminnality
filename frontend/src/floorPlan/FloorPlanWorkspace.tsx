@@ -64,6 +64,9 @@ import {
   formatMeasure,
   intersectBoxes,
   isDraftingShape,
+  NEWEL_SIDE_IN,
+  newelHalf,
+  postHardwareLines,
   objectVertices,
   parseArrayCount,
   parseDegrees,
@@ -334,6 +337,30 @@ function withRailNames(objects: PlanObject[]) {
 
 function withPieceNames(objects: PlanObject[]) {
   return withRailNames(withPostNames(objects));
+}
+
+function sameHardware(current: Array<{ code: string; qty: number }> | undefined, next: Array<{ code: string; qty: number }>) {
+  const lines = current || [];
+  return lines.length === next.length && next.every((line, index) => lines[index]?.code === line.code && lines[index]?.qty === line.qty);
+}
+
+/** Posts take their hardware from the mount. An unset mount keeps a side mount the drawing already resolved. */
+function withPostKits(objects: PlanObject[], plan: PlanRecord): PlanObject[] {
+  const doc = { ...plan, objects };
+  let changed = false;
+  const next = objects.map((obj) => {
+    if (obj.type !== 'post') return obj;
+    const mountMode = obj.mountMode === 'side' || (obj.mountMode !== 'top' && resolvedMount(obj, doc).mount === 'side')
+      ? 'side'
+      : 'top';
+    const hardware = postHardwareLines(mountMode);
+    const footprint = { w: NEWEL_SIDE_IN, d: NEWEL_SIDE_IN };
+    const sizeMatches = obj.footprint?.w === NEWEL_SIDE_IN && obj.footprint?.d === NEWEL_SIDE_IN;
+    if (obj.mountMode === mountMode && sameHardware(obj.hardware, hardware) && sizeMatches) return obj;
+    changed = true;
+    return { ...obj, mountMode, hardware, footprint };
+  });
+  return changed ? next : objects;
 }
 
 function pieceSort(obj: PlanObject) {
@@ -678,11 +705,14 @@ function paintEnds(points: DraftPoint[], thickness: number, objects: PlanObject[
   return next;
 }
 
-function displayHalf(post: PlanObject, scale: number | null) {
-  const visual = Number(post.visualScale) > 0 ? Number(post.visualScale) : 1;
-  const side = Number(post.footprint?.w);
-  if (scale && side > 0) return (side / 2) * scale * visual;
-  return 11 * visual;
+function displayHalf(post: PlanObject, unitsPerInch: number | null) {
+  void post;
+  return newelHalf(unitsPerInch);
+}
+
+function lineInk(obj: PlanObject) {
+  const weight = obj.lineWeight === 3 || obj.lineWeight === 6 ? obj.lineWeight : 1.5;
+  return { weight, dash: obj.lineStyle === 'dotted' ? `${weight * 3} ${weight * 2}` : undefined };
 }
 
 function selectionCenter(list: PlanObject[], ids: string[]) {
@@ -794,12 +824,10 @@ function applyScale(base: PlanObject[], ids: string[], center: Point, factor: nu
   return base.map((obj) => {
     if (!moving.has(obj.id)) return obj;
     if (obj.type === 'post') {
-      const visual = (Number(obj.visualScale) > 0 ? Number(obj.visualScale) : 1) * clamped;
       return {
         ...obj,
         x: center.x + ((obj.x || 0) - center.x) * clamped,
         y: center.y + ((obj.y || 0) - center.y) * clamped,
-        visualScale: Math.min(8, Math.max(0.2, visual)),
       };
     }
     if (obj.type === 'rect') {
@@ -1062,7 +1090,7 @@ export default function FloorPlanWorkspace({
         setRules(ruleRes.data.rules || []);
         const first = nextPlans.find((plan) => plan.id === requestedPlanId) || nextPlans[0];
         if (first) {
-          const named = withPieceNames(first.objects || []);
+          const named = withPostKits(withPieceNames(first.objects || []), first);
           setActiveId(first.id);
           setObjects(named);
           setSheetObjects(named);
@@ -1406,7 +1434,7 @@ export default function FloorPlanWorkspace({
         toast.error(error?.response?.data?.error || 'Could not save the floor plan');
       }
     }
-    const named = withPieceNames(plan.objects || []);
+    const named = withPostKits(withPieceNames(plan.objects || []), plan);
     setActiveId(plan.id);
     setObjects(named);
     setSheetObjects(named);
@@ -1657,7 +1685,6 @@ export default function FloorPlanWorkspace({
   }
 
   function placePost(pt: Point) {
-    const w = Number(postDraft.w);
     const name = nextPostLabel(objectsRef.current);
     const lined = shiftRef.current ? { x: pt.x, y: pt.y, guides: [] as AlignGuide[] } : linedUp(pt.x, pt.y);
     const placed = {
@@ -1667,10 +1694,11 @@ export default function FloorPlanWorkspace({
       kind: postDraft.kind === 'waterfall' ? 'waterfall' : 'newel',
       material: postDraft.material,
       model: postDraft.model,
-      mountMode: postDraft.mountMode || 'auto',
+      mountMode: 'top',
       x: lined.x,
       y: lined.y,
-      footprint: { w: w > 0 ? w : null, d: w > 0 ? w : null },
+      footprint: { w: NEWEL_SIDE_IN, d: NEWEL_SIDE_IN },
+      hardware: postHardwareLines('top'),
     };
     const next = [...objectsRef.current, placed];
     mutate(next);
@@ -2937,6 +2965,14 @@ export default function FloorPlanWorkspace({
     mutate(objects.map((obj) => (obj.id === selectedId ? { ...obj, ...patch } : obj)));
   }
 
+  function setPostMount(id: string, mountMode: 'top' | 'side') {
+    mutate(objectsRef.current.map((obj) => (
+      obj.id === id && obj.type === 'post'
+        ? { ...obj, mountMode, hardware: postHardwareLines(mountMode), footprint: { w: NEWEL_SIDE_IN, d: NEWEL_SIDE_IN } }
+        : obj
+    )));
+  }
+
   function updatePost(id: string, patch: Partial<PlanObject>) {
     mutate(objectsRef.current.map((obj) => (obj.id === id ? { ...obj, ...patch } : obj)));
   }
@@ -3486,7 +3522,18 @@ export default function FloorPlanWorkspace({
                     );
                   }
                   if (obj.type === 'wall' && obj.points) {
-                    return <polyline key={obj.id} points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')} fill="none" stroke={eraseHover ? '#c62828' : picked ? SELECT_STROKE : PLAN_INK} strokeWidth={picked || eraseHover ? 2.25 : 1.5} />;
+                    const ink = lineInk(obj);
+                    return (
+                      <polyline
+                        key={obj.id}
+                        points={obj.points.map((point) => `${point.x},${point.y}`).join(' ')}
+                        fill="none"
+                        stroke={eraseHover ? '#c62828' : picked ? SELECT_STROKE : PLAN_INK}
+                        strokeWidth={ink.weight}
+                        strokeDasharray={ink.dash}
+                        strokeLinecap="butt"
+                      />
+                    );
                   }
                   if (obj.type === 'landing' && obj.points) {
                     const ink = obj.fill
@@ -3604,7 +3651,7 @@ export default function FloorPlanWorkspace({
                           height={half * 2}
                           fill={picked ? SELECT_STROKE : PLAN_INK}
                           stroke={picked ? SELECT_STROKE : PLAN_INK}
-                          strokeWidth={picked ? 3 : 1.25}
+                          strokeWidth={Math.max(0.35, half * 0.08)}
                         />
                         {hoverId === obj.id && (
                           <text
@@ -4095,6 +4142,8 @@ export default function FloorPlanWorkspace({
               markEdit();
             }}
             onPaint={applyPaint}
+            onChange={updateSelected}
+            onMount={setPostMount}
             tool={tool}
             onTool={chooseTool}
             drawScale={drawScale}
@@ -4437,7 +4486,8 @@ function hardwareTotals(objects: PlanObject[]) {
   const qty = new Map<string, number>();
   objects.forEach((obj) => {
     if (obj.type !== 'post' && obj.type !== 'rail') return;
-    (obj.hardware || []).forEach((line) => {
+    const lines = obj.type === 'post' ? postHardwareLines(obj.mountMode === 'side' ? 'side' : 'top') : (obj.hardware || []);
+    lines.forEach((line) => {
       if (!line.code || !(line.qty > 0)) return;
       qty.set(line.code, (qty.get(line.code) || 0) + line.qty);
     });
@@ -4449,6 +4499,51 @@ function hardwareTotals(objects: PlanObject[]) {
     if (!HARDWARE_KEYS.some((item) => item.code === code)) ordered.push({ code, qty: count });
   });
   return ordered;
+}
+
+function ChoiceToggle({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: Array<readonly [string, string]>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Box sx={{ display: 'flex', border: '1px solid', borderColor: 'divider' }} onClick={(event) => event.stopPropagation()}>
+      {options.map(([option, label]) => (
+        <Box
+          key={option}
+          component="button"
+          type="button"
+          onClick={() => onChange(option)}
+          sx={{
+            border: 0,
+            cursor: 'pointer',
+            font: 'inherit',
+            fontSize: 12,
+            px: 1,
+            py: 0.35,
+            color: 'inherit',
+            bgcolor: value === option ? 'action.selected' : 'transparent',
+          }}
+        >
+          {label}
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+function MountToggle({ value, onChange }: { value: 'top' | 'side'; onChange: (mode: 'top' | 'side') => void }) {
+  return (
+    <ChoiceToggle
+      value={value}
+      options={[['top', 'Top'], ['side', 'Side']]}
+      onChange={(next) => onChange(next === 'side' ? 'side' : 'top')}
+    />
+  );
 }
 
 function PostFields({
@@ -4487,6 +4582,20 @@ function PostFields({
           sx={{ mt: 1 }}
         />
       )}
+      {post.type === 'post' ? (
+        <Box sx={{ mt: 1.5 }}>
+          <MountToggle
+            value={post.mountMode === 'side' ? 'side' : 'top'}
+            onChange={(mode) => onChange({ mountMode: mode, hardware: postHardwareLines(mode), footprint: { w: NEWEL_SIDE_IN, d: NEWEL_SIDE_IN } })}
+          />
+          <Box sx={{ mt: 1 }}>
+            {postHardwareLines(post.mountMode === 'side' ? 'side' : 'top').map((line) => (
+              <Typography key={line.code} variant="body2">{`${line.qty}  ${line.code}`}</Typography>
+            ))}
+          </Box>
+        </Box>
+      ) : (
+        <>
       <Typography variant="subtitle2" sx={{ mt: 1.5, mb: 1 }}>Hardware</Typography>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mb: 1.5 }}>
         {HARDWARE_GROUPS.map((group) => {
@@ -4531,6 +4640,8 @@ function PostFields({
           +
         </Button>
       </Box>
+        </>
+      )}
     </Box>
   );
 }
@@ -4724,22 +4835,27 @@ function TraySection({
   title,
   aside,
   defaultOpen = true,
+  open: openProp,
+  onToggle,
   edge = 'bottom',
   children,
 }: {
   title: string;
   aside?: ReactNode;
   defaultOpen?: boolean;
+  open?: boolean;
+  onToggle?: (next: boolean) => void;
   edge?: 'top' | 'bottom';
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const open = openProp ?? localOpen;
   return (
     <Box sx={{ [edge === 'top' ? 'borderTop' : 'borderBottom']: '1px solid', borderColor: 'divider' }}>
       <Box
         component="button"
         type="button"
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => (onToggle ? onToggle(!open) : setLocalOpen((current) => !current))}
         aria-expanded={open}
         sx={{
           width: '100%',
@@ -4779,6 +4895,8 @@ function PlanTray({
   onPick,
   onSupply,
   onPaint,
+  onChange,
+  onMount,
   tool,
   onTool,
   drawScale,
@@ -4791,6 +4909,8 @@ function PlanTray({
   onPick: (id: string) => void;
   onSupply: (key: string, qty: number) => void;
   onPaint: (color: string) => void;
+  onChange: (patch: Partial<PlanObject>) => void;
+  onMount: (id: string, mode: 'top' | 'side') => void;
   tool: Tool;
   onTool: (next: Tool) => void;
   drawScale: number;
@@ -4799,6 +4919,13 @@ function PlanTray({
   const hardware = objects.filter((obj) => obj.type === 'post' || obj.type === 'rail');
   const paintLabel = PAINTS.find((swatch) => swatch.value === paint)?.label || 'White';
   const activeTool = DRAW_TOOLS.find((item) => item.id === tool);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const selectedKey = selected ? `${selected.type}:${selected.id}` : '';
+  const [trackedSelection, setTrackedSelection] = useState(selectedKey);
+  if (trackedSelection !== selectedKey) {
+    setTrackedSelection(selectedKey);
+    if (selected?.type === 'wall') setInfoOpen(true);
+  }
   return (
     <Box
       sx={{
@@ -4819,9 +4946,9 @@ function PlanTray({
         Default Tray
       </Box>
       <Box sx={{ overflow: 'auto', flex: 1, minHeight: 0 }}>
-        <TraySection title="Entity Info" defaultOpen={false}>
+        <TraySection title="Entity Info" open={infoOpen} onToggle={setInfoOpen}>
           {selected ? (
-            <EntityInfo object={selected} plan={plan} scale={drawScale} />
+            <EntityInfo object={selected} plan={plan} scale={drawScale} onChange={onChange} />
           ) : (
             <Typography variant="body2" color="text.secondary">Nothing selected.</Typography>
           )}
@@ -4892,6 +5019,7 @@ function PlanTray({
             onSupply={onSupply}
             selectedId={selected?.id || null}
             onPick={onPick}
+            onMount={onMount}
           />
         </TraySection>
         <TraySection title="Materials">
@@ -4940,6 +5068,7 @@ function HardwarePanel({
   onSupply,
   selectedId,
   onPick,
+  onMount,
   embedded = false,
 }: {
   posts: PlanObject[];
@@ -4947,6 +5076,7 @@ function HardwarePanel({
   onSupply: (key: string, qty: number) => void;
   selectedId: string | null;
   onPick: (id: string) => void;
+  onMount: (id: string, mode: 'top' | 'side') => void;
   embedded?: boolean;
 }) {
   const [openIds, setOpenIds] = useState<string[]>([]);
@@ -4968,7 +5098,10 @@ function HardwarePanel({
           <Box key={section.title} sx={{ mt: 0.5 }}>
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pb: 0.25 }}>{section.title}</Typography>
             {section.items.map((post) => {
-              const lines = (post.hardware || []).filter((line) => line.qty > 0 && line.code);
+              const mount = post.mountMode === 'side' ? 'side' : 'top';
+              const lines = post.type === 'post'
+                ? postHardwareLines(mount)
+                : (post.hardware || []).filter((line) => line.qty > 0 && line.code);
               const open = openIds.includes(post.id);
               const picked = post.id === selectedId;
               return (
@@ -4986,14 +5119,20 @@ function HardwarePanel({
                     }}
                   >
                     <Typography variant="body2" sx={{ width: 12, color: 'text.secondary', lineHeight: 1 }}>{open ? '▾' : '▸'}</Typography>
-                    <Typography variant="body2">{post.name || (post.type === 'rail' ? 'Rail' : 'Newel')}</Typography>
+                    <Typography variant="body2" sx={{ flex: 1 }}>{post.name || (post.type === 'rail' ? 'Rail' : 'Newel')}</Typography>
+                    {post.type === 'post' && (
+                      <MountToggle value={mount} onChange={(mode) => onMount(post.id, mode)} />
+                    )}
                   </Box>
                   {open && (
                     <Box sx={{ pl: 2.75, pb: 0.5 }}>
                       {post.model ? (
                         <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{post.model}</Typography>
                       ) : null}
-                      {hardwareBlocks(lines).map((block, index) => (
+                      {post.type === 'post' && lines.map((line) => (
+                        <Typography key={line.code} variant="body2">{`${line.qty}  ${line.code}`}</Typography>
+                      ))}
+                      {post.type !== 'post' && hardwareBlocks(lines).map((block, index) => (
                         block.kind === 'group' ? (
                           <BracedCodes key={block.codes.join('|')} codes={block.codes} qty={block.qty} />
                         ) : (
@@ -5186,7 +5325,17 @@ function QtyField({
 
 const FLIGHT_EDGES = ['Start', 'Right', 'End', 'Left'];
 
-function EntityInfo({ object, plan, scale }: { object: PlanObject; plan: PlanRecord; scale: number }) {
+function EntityInfo({
+  object,
+  plan,
+  scale,
+  onChange,
+}: {
+  object: PlanObject;
+  plan: PlanRecord;
+  scale: number;
+  onChange: (patch: Partial<PlanObject>) => void;
+}) {
   const rows: Array<[string, string]> = [];
   if (object.type === 'rect') {
     rows.push(['Size', `${formatInches(Number(object.wIn) || 0)} × ${formatInches(Number(object.dIn) || 0)}`]);
@@ -5200,17 +5349,10 @@ function EntityInfo({ object, plan, scale }: { object: PlanObject; plan: PlanRec
     }
     rows.push(['Length', scale > 0 ? formatInches(length / scale) : formatInches(null)]);
   } else if (object.type === 'post') {
-    const mount = resolvedMount(object, plan);
     rows.push(['Post', object.kind === 'waterfall' ? 'Waterfall' : 'Newel']);
     rows.push(['Material', object.material === 'iron' ? 'Iron' : 'Wood']);
+    rows.push(['Size', `${formatInches(NEWEL_SIDE_IN)} × ${formatInches(NEWEL_SIDE_IN)}`]);
     if (object.model) rows.push(['Model', object.model]);
-    if (Number(object.footprint?.w) > 0) rows.push(['Footprint', formatInches(Number(object.footprint?.w))]);
-    rows.push([
-      'Mount',
-      mount.mount === 'manual'
-        ? 'Not chosen'
-        : `${mount.mount === 'top' ? 'Top' : 'Side'} mount${(object.mountMode || 'auto') === 'auto' ? ' (auto)' : ''}`,
-    ]);
   } else if (object.type === 'flight') {
     rows.push(['Width', formatInches(Number(object.widthIn) || 0)]);
     rows.push(['Length', formatInches(Number(object.lengthIn) || 0)]);
@@ -5251,6 +5393,39 @@ function EntityInfo({ object, plan, scale }: { object: PlanObject; plan: PlanRec
           <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums' }}>{value}</Box>
         </Box>
       ))}
+      {object.type === 'wall' && (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mt: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <Box component="span" sx={{ color: 'text.secondary', minWidth: 84 }}>Line</Box>
+            <ChoiceToggle
+              value={object.lineStyle === 'dotted' ? 'dotted' : 'solid'}
+              options={[['solid', 'Solid'], ['dotted', 'Dotted']]}
+              onChange={(value) => onChange({ lineStyle: value === 'dotted' ? 'dotted' : 'solid' })}
+            />
+          </Box>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <Box component="span" sx={{ color: 'text.secondary', minWidth: 84 }}>Weight</Box>
+            <ChoiceToggle
+              value={object.lineWeight === 6 ? '6' : object.lineWeight === 3 ? '3' : '1.5'}
+              options={[['1.5', 'Thin'], ['3', 'Medium'], ['6', 'Thick']]}
+              onChange={(value) => onChange({ lineWeight: Number(value) })}
+            />
+          </Box>
+        </Box>
+      )}
+      {object.type === 'post' && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
+          <Box component="span" sx={{ color: 'text.secondary', minWidth: 84 }}>Mount</Box>
+          <MountToggle
+            value={object.mountMode === 'side' ? 'side' : 'top'}
+            onChange={(mode) => onChange({
+              mountMode: mode,
+              hardware: postHardwareLines(mode),
+              footprint: { w: NEWEL_SIDE_IN, d: NEWEL_SIDE_IN },
+            })}
+          />
+        </Box>
+      )}
     </Box>
   );
 }
