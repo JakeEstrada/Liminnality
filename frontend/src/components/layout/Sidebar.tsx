@@ -37,6 +37,7 @@ import {
   Store as StoreIcon,
   Insights as AnalyticsIcon,
   QueryStats as MetricsIcon,
+  AutoAwesome as ScheduleAssistantIcon,
 } from '@mui/icons-material';
 import { useAuth } from '../../context/AuthContext';
 import BrandLogo from '../common/BrandLogo';
@@ -65,6 +66,7 @@ const financeItems = [
 ];
 
 const operationsItems = [
+  { text: 'Schedule Assistant', icon: <ScheduleAssistantIcon />, path: '/schedule-assistant' },
   { text: 'Take Off Sheet', icon: <TakeoffIcon />, path: '/takeoff-sheet' },
   { text: 'Vendors', icon: <StoreIcon />, path: '/vendors' },
   { text: 'Users', icon: <UsersIcon />, path: '/users', superAdminOnly: true },

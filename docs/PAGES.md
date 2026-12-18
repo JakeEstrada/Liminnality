@@ -137,6 +137,11 @@ Every route-level page in `frontend/src/pages/`. Each source file has a matching
 - **Route:** `/commission-logs`
 - **Purpose:** Sales commission log table/export.
 
+### ScheduleAssistantPage.tsx
+- **Route:** `/schedule-assistant` (`?chat=` opens a chat, `?project=` opens a project)
+- **Purpose:** Chat about the schedule: what is coming up, who is next, who is waiting on something, and who to reach out to. Answers read every signed job's notes, customer and crew texts, open tasks, appointments, and install dates. Chats are saved per user and can be grouped into projects with standing instructions. Named jobs open their job card.
+- **APIs:** `GET /schedule-chat`, `POST /schedule-chat/chats`, `POST /schedule-chat/chats/:id/messages`, `PATCH|DELETE /schedule-chat/chats/:id`, `POST|PATCH|DELETE /schedule-chat/projects`. Uses `gpt-4.1-mini` unless `SCHEDULE_AI_MODEL` is set on the API; falls back to `OPENAI_MODEL` if that model is unavailable.
+
 ### TakeoffSheetPage.tsx
 - **Route:** `/takeoff-sheet`
 - **Purpose:** Field takeoff form — room rows, fractions, double-height rows (including the first), link to job for customer/address autofill.
@@ -223,6 +228,7 @@ Every route-level page in `frontend/src/pages/`. Each source file has a matching
 | `/metrics` | MetricsPage |
 | `/payroll` | PayrollPage |
 | `/commission-logs` | CommissionLogsPage |
+| `/schedule-assistant` | ScheduleAssistantPage |
 | `/takeoff-sheet` | TakeoffSheetPage |
 | `/floor-plans` | FloorPlansPage |
 | `/users` | UsersPage |

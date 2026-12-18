@@ -19,6 +19,7 @@ const ALLOWED_PATHNAMES = new Set([
   '/metrics',
   '/finance',
   '/takeoff-sheet',
+  '/schedule-assistant',
   '/users',
   '/account-settings',
   '/calendar-view',
@@ -73,6 +74,7 @@ Main app routes (path → purpose):
 - /metrics — sales versus the prior $800k year, and advertising spend by channel (super admin only)
 - /finance — finance hub (hidden from typical nav; developer tab, super admin only)
 - /takeoff-sheet — takeoff sheet
+- /schedule-assistant — saved chats about the schedule: what is coming up, who is next, who is waiting, who to call
 - /users — user management and activity log (super admin only)
 - /account-settings — profile, password, org logo (super admin)
 TV / kiosk-style views:

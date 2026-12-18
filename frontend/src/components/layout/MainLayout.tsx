@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Box } from '@mui/material';
+import { useLocation } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import TopBar from './TopBar';
 import SiteAssistantChat from '../assistant/SiteAssistantChat';
@@ -10,6 +11,8 @@ import { useIsMobile } from '../../hooks/useIsMobile';
 function MainLayout({ children }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const isMobile = useIsMobile();
+  const location = useLocation();
+  const onScheduleAssistant = location.pathname.startsWith('/schedule-assistant');
 
   const handleDrawerToggle = () => {
     setMobileOpen(!mobileOpen);
@@ -43,13 +46,12 @@ function MainLayout({ children }) {
           {children}
         </Box>
       </Box>
-      {/* Voice + help stay off the phone layout. */}
+      {/* Voice + help stay off the phone layout. The schedule assistant page is its own chat. */}
       {!isMobile && <LiminalityRuntime />}
       {!isMobile && <JobOverlayHost />}
-      {!isMobile && <SiteAssistantChat />}
+      {!isMobile && !onScheduleAssistant && <SiteAssistantChat />}
     </Box>
   );
 }
 
 export default MainLayout;
-

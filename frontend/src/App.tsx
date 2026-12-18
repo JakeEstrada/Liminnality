@@ -54,6 +54,7 @@ import FloorPlansPage from './pages/FloorPlansPage';
 import VendorsPage from './pages/VendorsPage';
 import MessagePage from './pages/MessagePage';
 import RfidPage from './pages/RfidPage';
+import ScheduleAssistantPage from './pages/ScheduleAssistantPage';
 
 function OutlookToMessagesRedirect() {
   const [params] = useSearchParams();
@@ -267,6 +268,7 @@ function App(): JSX.Element | null {
                   <Route path="/bills" element={<ProtectedRoute requireSuperAdmin><BillsPage /></ProtectedRoute>} />
                   <Route path="/metrics" element={<ProtectedRoute requireSuperAdmin><MetricsPage /></ProtectedRoute>} />
                   <Route path="/finance" element={<ProtectedRoute requireSuperAdmin><FinanceHubPage /></ProtectedRoute>} />
+                  <Route path="/schedule-assistant" element={<ScheduleAssistantPage />} />
                   <Route path="/takeoff-sheet" element={<TakeoffSheetPage />} />
                   <Route path="/vendors" element={<VendorsPage />} />
                   <Route path="/users" element={<ProtectedRoute requireSuperAdmin><UsersPage /></ProtectedRoute>} />
