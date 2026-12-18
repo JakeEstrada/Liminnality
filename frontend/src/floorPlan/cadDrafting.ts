@@ -36,6 +36,31 @@ export function sheetScaleFromWheel(current: number, deltaY: number) {
   return clampSheetScale(current * Math.exp(-delta * 0.0015));
 }
 
+/** Ctrl + / Ctrl − : one step is 10%. */
+export function sheetScaleStep(current: number, direction: 1 | -1) {
+  return clampSheetScale(direction > 0 ? current * 1.1 : current / 1.1);
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+
+/** What a `meet` viewBox really shows: a panel wider or taller than the viewBox shows extra drawing on both sides. */
+export function shownViewBox(view: Box, width: number, height: number): Box {
+  if (!(width > 0) || !(height > 0) || !(view.w > 0) || !(view.h > 0)) return view;
+  const fit = Math.min(width / view.w, height / view.h);
+  const w = width / fit;
+  const h = height / fit;
+  return { x: view.x - (w - view.w) / 2, y: view.y - (h - view.h) / 2, w, h };
+}
+
+export function intersectBoxes(a: Box, b: Box): Box | null {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const right = Math.min(a.x + a.w, b.x + b.w);
+  const bottom = Math.min(a.y + a.h, b.y + b.h);
+  if (right <= x || bottom <= y) return null;
+  return { x, y, w: right - x, h: bottom - y };
+}
+
 /**
  * A typed width/depth grows away from the first corner in the direction of the pointer.
  * Stored rectangles keep a positive size, so a drag up or left moves the origin.
@@ -789,10 +814,10 @@ export function blankGridDots(
   const rows = Math.max(1, Math.ceil(extentH / base));
   while ((cols / skip) * (rows / skip) > 8000) skip += 1;
   const pitch = base * skip;
-  const startCol = Math.max(0, Math.floor(originX / pitch));
-  const startRow = Math.max(0, Math.floor(originY / pitch));
-  const endCol = Math.max(startCol, Math.ceil((originX + extentW) / pitch));
-  const endRow = Math.max(startRow, Math.ceil((originY + extentH) / pitch));
+  const startCol = Math.ceil(originX / pitch);
+  const startRow = Math.ceil(originY / pitch);
+  const endCol = Math.floor((originX + extentW) / pitch);
+  const endRow = Math.floor((originY + extentH) / pitch);
   for (let i = startCol; i <= endCol; i += 1) {
     for (let j = startRow; j <= endRow; j += 1) {
       const col = Math.round((i * pitch) / base);
@@ -819,6 +844,27 @@ function polygonArea(points: Point[]) {
     sum += a.x * b.y - b.x * a.y;
   }
   return Math.abs(sum) / 2;
+}
+
+/** Square inches covered by a shape, or null for lines, posts, and other pieces without an area. */
+export function entityAreaSqIn(obj: PlanObject, scale: number): number | null {
+  if (obj.type === 'rect') return Math.abs((Number(obj.wIn) || 0) * (Number(obj.dIn) || 0));
+  if (obj.type === 'flight') return Math.abs((Number(obj.widthIn) || 0) * (Number(obj.lengthIn) || 0));
+  if (obj.type === 'group') {
+    const parts = (obj.children || [])
+      .map((child) => entityAreaSqIn(child, scale))
+      .filter((value): value is number => value != null);
+    return parts.length ? parts.reduce((sum, value) => sum + value, 0) : null;
+  }
+  if ((obj.type === 'shape' || obj.type === 'landing') && (obj.points?.length || 0) >= 3 && scale > 0) {
+    return polygonArea(obj.points!) / (scale * scale);
+  }
+  return null;
+}
+
+export function formatArea(sqIn: number | null) {
+  if (sqIn == null || !Number.isFinite(sqIn)) return '';
+  return `${Number((sqIn / 144).toFixed(2)).toLocaleString('en-US')} sq ft`;
 }
 
 /**

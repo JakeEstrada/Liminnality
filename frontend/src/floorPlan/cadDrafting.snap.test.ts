@@ -6,10 +6,15 @@ import {
   blankGridDots,
   clampSheetScale,
   closeLineQuad,
+  entityAreaSqIn,
+  formatArea,
+  intersectBoxes,
   objectVertices,
   quadToRect,
   rectOriginForAim,
   sheetScaleFromWheel,
+  sheetScaleStep,
+  shownViewBox,
   snapDraftPoint,
   snapLinePoint,
 } from './cadDrafting';
@@ -187,5 +192,47 @@ describe('sheet scale', () => {
     expect(pitch).toBe(30);
     expect(dots.some((dot) => dot.x === 0)).toBe(false);
     expect(dots.some((dot) => dot.x === 30 && dot.y === 0)).toBe(true);
+  });
+
+  it('keeps drawing dots left of and above the origin and never past the window', () => {
+    const { dots } = blankGridDots(70, 70, 12, 2.5, { x: -45, y: -45 });
+    expect(dots.some((dot) => dot.x === -30 && dot.y === -30)).toBe(true);
+    expect(dots.every((dot) => dot.x >= -45 && dot.x <= 25 && dot.y >= -45 && dot.y <= 25)).toBe(true);
+  });
+
+  it('steps Ctrl + and Ctrl − by ten percent inside the limits', () => {
+    expect(sheetScaleStep(1, 1)).toBeCloseTo(1.1);
+    expect(sheetScaleStep(1.1, -1)).toBeCloseTo(1);
+    expect(sheetScaleStep(6, 1)).toBe(6);
+    expect(sheetScaleStep(0.25, -1)).toBe(0.25);
+  });
+});
+
+describe('visible paper', () => {
+  it('widens the viewBox to the panel when the panel is wider', () => {
+    const shown = shownViewBox({ x: 0, y: 0, w: 100, h: 100 }, 400, 200);
+    expect(shown).toEqual({ x: -50, y: 0, w: 200, h: 100 });
+  });
+
+  it('overlaps two boxes and returns null when they miss', () => {
+    expect(intersectBoxes({ x: 0, y: 0, w: 10, h: 10 }, { x: 5, y: -5, w: 10, h: 10 })).toEqual({ x: 5, y: 0, w: 5, h: 5 });
+    expect(intersectBoxes({ x: 0, y: 0, w: 10, h: 10 }, { x: 20, y: 0, w: 5, h: 5 })).toBeNull();
+  });
+});
+
+describe('entity area', () => {
+  it('measures rectangles, groups, and drawn shapes in square feet', () => {
+    expect(formatArea(entityAreaSqIn(rect({ wIn: 36, dIn: 48 }), scale))).toBe('12 sq ft');
+    const group = { id: 'g', type: 'group', children: [rect({ wIn: 12, dIn: 12 }), rect({ wIn: 24, dIn: 6 })] } as PlanObject;
+    expect(entityAreaSqIn(group, scale)).toBe(288);
+    const square = { id: 's', type: 'shape', points: [{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 30 }, { x: 0, y: 30 }] } as PlanObject;
+    expect(entityAreaSqIn(square, scale)).toBe(144);
+    expect(formatArea(18)).toBe('0.13 sq ft');
+  });
+
+  it('has no area for lines and posts', () => {
+    expect(entityAreaSqIn({ id: 'l', type: 'wall', points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] } as PlanObject, scale)).toBeNull();
+    expect(entityAreaSqIn({ id: 'p', type: 'post', x: 0, y: 0 } as PlanObject, scale)).toBeNull();
+    expect(formatArea(null)).toBe('');
   });
 });

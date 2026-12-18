@@ -59,7 +59,10 @@ import {
   BLANK_SHEET,
   clampSheetScale,
   createGroup,
+  entityAreaSqIn,
+  formatArea,
   formatMeasure,
+  intersectBoxes,
   isDraftingShape,
   objectVertices,
   parseArrayCount,
@@ -73,12 +76,16 @@ import {
   rotateObjects,
   selectionBounds,
   sheetScaleFromWheel,
+  sheetScaleStep,
+  shownViewBox,
   snapDraftPoint,
   snapLinePoint,
   snapOffsetToCorners,
   type LineSnap,
 } from './cadDrafting';
 
+/** Blank border around the grid dots, in page units. */
+const PAPER_MARGIN = 12;
 const SELECT_STROKE = '#106a9b';
 const SELECT_FILL = 'rgba(16,106,155,0.2)';
 
@@ -957,6 +964,7 @@ export default function FloorPlanWorkspace({
   const [railProfile, setRailProfile] = useState('');
   const [fittingKind, setFittingKind] = useState('');
   const [view, setView] = useState({ x: -40, y: -40, w: 1400, h: 900 });
+  const [svgBox, setSvgBox] = useState({ w: 0, h: 0 });
   const [sheetScale, setSheetScale] = useState(1);
   const sheetScaleRef = useRef(1);
   const [sheetOrigin, setSheetOrigin] = useState<Point>({ x: 0, y: 0 });
@@ -2790,19 +2798,38 @@ export default function FloorPlanWorkspace({
     }
   }
 
+  function setPaperScale(next: number) {
+    if (Math.abs(next - sheetScaleRef.current) < 0.0005) return;
+    sheetScaleRef.current = next;
+    setSheetScale(next);
+    setDirty(true);
+    setEditStamp((stamp) => stamp + 1);
+  }
+
+  /** Ctrl + / Ctrl − on the keyboard. On a blank sheet it resizes the drawing on the paper. */
+  function stepZoom(direction: 1 | -1) {
+    if (!svgRef.current) return false;
+    if (blankMode) {
+      setPaperScale(sheetScaleStep(sheetScaleRef.current, direction));
+      return true;
+    }
+    setView((current) => {
+      const w = Math.max(500, Math.min(5600, direction > 0 ? current.w / 1.1 : current.w * 1.1));
+      const h = current.h * (w / current.w);
+      return { w, h, x: current.x + (current.w - w) / 2, y: current.y + (current.h - h) / 2 };
+    });
+    return true;
+  }
+
   const zoomRef = useRef<(event: WheelEvent) => void>(() => {});
   zoomRef.current = (event: WheelEvent) => {
     const svg = svgRef.current;
     if (!svg) return;
     event.preventDefault();
+    if (event.ctrlKey) copyTapRef.current = false;
     const pixels = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 800 : event.deltaY;
     if ((event.ctrlKey || event.metaKey) && blankMode) {
-      const next = sheetScaleFromWheel(sheetScaleRef.current, pixels);
-      if (Math.abs(next - sheetScaleRef.current) < 0.0005) return;
-      sheetScaleRef.current = next;
-      setSheetScale(next);
-      setDirty(true);
-      setEditStamp((stamp) => stamp + 1);
+      setPaperScale(sheetScaleFromWheel(sheetScaleRef.current, pixels));
       return;
     }
     const pt = viewPoint(event, svg);
@@ -2910,17 +2937,6 @@ export default function FloorPlanWorkspace({
     mutate(objects.map((obj) => (obj.id === selectedId ? { ...obj, ...patch } : obj)));
   }
 
-  function updateSelectedPoint(index: number, patch: Record<string, unknown>) {
-    if (!selectedId) return;
-    mutate(objectsRef.current.map((obj) => {
-      if (obj.id !== selectedId || !obj.points) return obj;
-      return {
-        ...obj,
-        points: obj.points.map((point, pointIndex) => (pointIndex === index ? { ...point, ...patch } : point)),
-      };
-    }));
-  }
-
   function updatePost(id: string, patch: Partial<PlanObject>) {
     mutate(objectsRef.current.map((obj) => (obj.id === id ? { ...obj, ...patch } : obj)));
   }
@@ -2994,6 +3010,7 @@ export default function FloorPlanWorkspace({
     undo,
     removeSelected,
     chooseTool,
+    stepZoom,
     toggleCopy: () => {
       setCopyMode((current) => {
         if (current) setPlaceCopy(null);
@@ -3019,6 +3036,7 @@ export default function FloorPlanWorkspace({
     undo,
     removeSelected,
     chooseTool,
+    stepZoom,
     toggleCopy: () => {
       setCopyMode((current) => {
         if (current) setPlaceCopy(null);
@@ -3085,6 +3103,8 @@ export default function FloorPlanWorkspace({
       } else if (event.key === 'Control' && !event.repeat && actionsRef.current.tool === 'move') {
         copyTapRef.current = true;
         event.preventDefault();
+      } else if ((event.metaKey || event.ctrlKey) && ['=', '+', '-', '_'].includes(event.key)) {
+        if (actionsRef.current.stepZoom(event.key === '-' || event.key === '_' ? -1 : 1)) event.preventDefault();
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         actionsRef.current.undo();
         event.preventDefault();
@@ -3132,6 +3152,20 @@ export default function FloorPlanWorkspace({
     svg.addEventListener('wheel', onWheel, { passive: false });
     return () => svg.removeEventListener('wheel', onWheel);
   }, [activeId, fullPage]);
+
+  const planShown = Boolean(activePlan);
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setSvgBox((current) => (
+        Math.abs(current.w - width) < 1 && Math.abs(current.h - height) < 1 ? current : { w: width, h: height }
+      ));
+    });
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, [activeId, fullPage, planShown]);
 
   useEffect(() => {
     if (!fullPage || !activeId) return undefined;
@@ -3191,26 +3225,39 @@ export default function FloorPlanWorkspace({
 
   const showPieces = !background?.fileId || Boolean(bg) || bgFailed;
   const sheetUnits = blankMode ? blankUnits : drawScale;
-  const paperScale = blankMode ? sheetScale : 1;
-  const modelLeft = (view.x - sheetOrigin.x) / paperScale;
-  const modelTop = (view.y - sheetOrigin.y) / paperScale;
-  const modelRight = Math.max(modelLeft + gridPitch, (view.x + view.w - sheetOrigin.x) / paperScale);
-  const modelBottom = Math.max(modelTop + gridPitch, (view.y + view.h - sheetOrigin.y) / paperScale);
-  const blankDots = blankMode
-    ? blankGridDots(
-      Math.max(gridPitch, modelRight - modelLeft),
-      Math.max(gridPitch, modelBottom - modelTop),
-      BLANK_SHEET.spacingIn,
-      sheetUnits,
-      { x: modelLeft, y: modelTop },
-    )
-    : { dots: [] as Array<{ x: number; y: number; major: boolean }>, pitch: 0 };
   const scheduleRows = blankMode ? hardwareTotals(objects).slice(0, 20) : [];
   const scheduleWidth = BLANK_SHEET.scheduleWidth;
   const scheduleLeft = -BLANK_SHEET.scheduleWidth - BLANK_SHEET.scheduleGap;
   const scheduleTop = -(BLANK_SHEET.originY - BLANK_SHEET.gridHeight - 36); // page y 36 → model
   const scheduleRowH = BLANK_SHEET.scheduleRowH;
   const scheduleFont = BLANK_SHEET.scheduleFont;
+  const paper = {
+    x: scheduleLeft,
+    y: Math.min(scheduleTop, -sheetUnits * 4) - 12,
+    w: scheduleWidth + BLANK_SHEET.scheduleGap + sheetExtent.w + sheetUnits * 8,
+    h: Math.max(sheetExtent.h, scheduleRowH * 20) - Math.min(scheduleTop, 0) + sheetUnits * 16,
+  };
+  const dotsLeft = scheduleLeft + scheduleWidth + PAPER_MARGIN;
+  const dotArea = blankMode
+    ? intersectBoxes(
+      {
+        x: dotsLeft,
+        y: paper.y + PAPER_MARGIN,
+        w: paper.x + paper.w - PAPER_MARGIN - dotsLeft,
+        h: paper.h - PAPER_MARGIN * 2,
+      },
+      shownViewBox(view, svgBox.w, svgBox.h),
+    )
+    : null;
+  const blankDots = dotArea && sheetScale > 0
+    ? blankGridDots(
+      dotArea.w / sheetScale,
+      dotArea.h / sheetScale,
+      BLANK_SHEET.spacingIn,
+      sheetUnits,
+      { x: (dotArea.x - sheetOrigin.x) / sheetScale, y: (dotArea.y - sheetOrigin.y) / sheetScale },
+    )
+    : { dots: [] as Array<{ x: number; y: number; major: boolean }>, pitch: 0 };
 
   const eraseHoverId = tool === 'erase' && cursor ? hitTest(cursor)?.id || null : null;
   const measureInches = measurePoints.length
@@ -3367,13 +3414,7 @@ export default function FloorPlanWorkspace({
                 {blankMode && (
                   <g style={{ pointerEvents: 'none' }}>
                     <rect x={view.x} y={view.y} width={view.w} height={view.h} fill="#e3ebf0" />
-                    <rect
-                      x={scheduleLeft}
-                      y={Math.min(scheduleTop, -sheetUnits * 4) - 12}
-                      width={scheduleWidth + BLANK_SHEET.scheduleGap + sheetExtent.w + sheetUnits * 8}
-                      height={Math.max(sheetExtent.h, scheduleRowH * 20) - Math.min(scheduleTop, 0) + sheetUnits * 16}
-                      fill="#fff"
-                    />
+                    <rect x={paper.x} y={paper.y} width={paper.w} height={paper.h} fill="#fff" />
                   </g>
                 )}
                 <g transform={blankMode ? `translate(${sheetOrigin.x} ${sheetOrigin.y}) scale(${sheetScale})` : undefined}>
@@ -3995,7 +4036,7 @@ export default function FloorPlanWorkspace({
                   variant="caption"
                   color="text.secondary"
                   sx={{ whiteSpace: 'nowrap' }}
-                  title="Ctrl+scroll resizes the grid and the drawing on the paper. The list on the left stays the same size. With Move, drag empty space to slide the grid back into view. Hold Shift to place without snapping."
+                  title="Ctrl+scroll, or Ctrl + and Ctrl −, resizes the grid and the drawing on the paper. The list on the left stays the same size. With Move, drag empty space to slide the drawing on the paper. Hold Shift to place without snapping."
                 >
                   {`Paper ${Math.round(sheetScale * 100)}% · Shift ignores snap`}
                 </Typography>
@@ -4054,8 +4095,6 @@ export default function FloorPlanWorkspace({
               markEdit();
             }}
             onPaint={applyPaint}
-            onChange={updateSelected}
-            onPoint={updateSelectedPoint}
             tool={tool}
             onTool={chooseTool}
             drawScale={drawScale}
@@ -4740,8 +4779,6 @@ function PlanTray({
   onPick,
   onSupply,
   onPaint,
-  onChange,
-  onPoint,
   tool,
   onTool,
   drawScale,
@@ -4754,8 +4791,6 @@ function PlanTray({
   onPick: (id: string) => void;
   onSupply: (key: string, qty: number) => void;
   onPaint: (color: string) => void;
-  onChange: (patch: Partial<PlanObject>) => void;
-  onPoint: (index: number, patch: Record<string, unknown>) => void;
   tool: Tool;
   onTool: (next: Tool) => void;
   drawScale: number;
@@ -4784,9 +4819,9 @@ function PlanTray({
         Default Tray
       </Box>
       <Box sx={{ overflow: 'auto', flex: 1, minHeight: 0 }}>
-        <TraySection title="Entity Info">
+        <TraySection title="Entity Info" defaultOpen={false}>
           {selected ? (
-            <SelectedFields object={selected} plan={plan} scale={drawScale} onChange={onChange} onPoint={onPoint} />
+            <EntityInfo object={selected} plan={plan} scale={drawScale} />
           ) : (
             <Typography variant="body2" color="text.secondary">Nothing selected.</Typography>
           )}
@@ -5149,216 +5184,72 @@ function QtyField({
   );
 }
 
-function SelectedFields({
-  object,
-  plan,
-  scale,
-  onChange,
-  onPoint,
-}: {
-  object: PlanObject;
-  plan: PlanRecord;
-  scale: number;
-  onChange: (patch: Partial<PlanObject>) => void;
-  onPoint: (index: number, patch: Record<string, unknown>) => void;
-}) {
-  if (object.type === 'wall' && (object.name === 'Line' || object.name === 'Arc')) {
+const FLIGHT_EDGES = ['Start', 'Right', 'End', 'Left'];
+
+function EntityInfo({ object, plan, scale }: { object: PlanObject; plan: PlanRecord; scale: number }) {
+  const rows: Array<[string, string]> = [];
+  if (object.type === 'rect') {
+    rows.push(['Size', `${formatInches(Number(object.wIn) || 0)} × ${formatInches(Number(object.dIn) || 0)}`]);
+  } else if (object.type === 'group') {
+    rows.push(['Shapes', String(object.children?.length || 0)]);
+  } else if (object.type === 'wall') {
     const points = object.points || [];
     let length = 0;
     for (let index = 1; index < points.length; index += 1) {
       length += Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y);
     }
-    return (
-      <Typography variant="body2">
-        {`${object.name} · ${scale > 0 ? formatInches(length / scale) : formatInches(null)}`}
-      </Typography>
-    );
-  }
-  if (object.type === 'rect' || object.type === 'shape' || object.type === 'group') {
-    return (
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-        <TextField size="small" label="Name" value={object.name || ''} onChange={(event) => onChange({ name: event.target.value })} />
-        {object.type === 'rect' && (
-          <Box sx={{ display: 'flex', gap: 1 }}>
-            <TextField size="small" label="Width in" type="number" value={object.wIn ?? ''} onChange={(event) => onChange({ wIn: Number(event.target.value) })} />
-            <TextField size="small" label="Depth in" type="number" value={object.dIn ?? ''} onChange={(event) => onChange({ dIn: Number(event.target.value) })} />
-          </Box>
-        )}
-        {object.type === 'group' && (
-          <Typography variant="caption" color="text.secondary">{`${object.children?.length || 0} shapes in this group`}</Typography>
-        )}
-      </Box>
-    );
-  }
-  if (object.type === 'post') {
+    rows.push(['Length', scale > 0 ? formatInches(length / scale) : formatInches(null)]);
+  } else if (object.type === 'post') {
     const mount = resolvedMount(object, plan);
-    return (
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-        <TextField size="small" label="Name" value={object.name || ''} onChange={(event) => onChange({ name: event.target.value })} />
-        <TextField select size="small" label="Post" value={object.kind === 'waterfall' ? 'waterfall' : 'newel'} onChange={(event) => onChange({ kind: event.target.value })}>
-          <MenuItem value="newel">Newel</MenuItem>
-          <MenuItem value="waterfall">Waterfall</MenuItem>
-        </TextField>
-        <TextField select size="small" label="Material" value={object.material === 'iron' ? 'iron' : 'wood'} onChange={(event) => onChange({ material: event.target.value })}>
-          <MenuItem value="wood">Wood</MenuItem>
-          <MenuItem value="iron">Iron</MenuItem>
-        </TextField>
-        <TextField size="small" label="Model" value={object.model || ''} onChange={(event) => onChange({ model: event.target.value })} />
-        <TextField size="small" label="Footprint in" type="number" value={object.footprint?.w ?? ''} onChange={(event) => onChange({ footprint: { w: Number(event.target.value), d: Number(event.target.value) } })} sx={{ width: 130 }} />
-        <TextField select size="small" label="Mount" value={object.mountMode || 'auto'} onChange={(event) => onChange({ mountMode: event.target.value })}>
-          <MenuItem value="auto">Auto{mount.mount === 'manual' ? ' · choose' : ` · ${mount.mount}`}</MenuItem>
-          <MenuItem value="top">Top mount</MenuItem>
-          <MenuItem value="side">Side mount</MenuItem>
-        </TextField>
-      </Box>
-    );
+    rows.push(['Post', object.kind === 'waterfall' ? 'Waterfall' : 'Newel']);
+    rows.push(['Material', object.material === 'iron' ? 'Iron' : 'Wood']);
+    if (object.model) rows.push(['Model', object.model]);
+    if (Number(object.footprint?.w) > 0) rows.push(['Footprint', formatInches(Number(object.footprint?.w))]);
+    rows.push([
+      'Mount',
+      mount.mount === 'manual'
+        ? 'Not chosen'
+        : `${mount.mount === 'top' ? 'Top' : 'Side'} mount${(object.mountMode || 'auto') === 'auto' ? ' (auto)' : ''}`,
+    ]);
+  } else if (object.type === 'flight') {
+    rows.push(['Width', formatInches(Number(object.widthIn) || 0)]);
+    rows.push(['Length', formatInches(Number(object.lengthIn) || 0)]);
+    rows.push(['Treads', String(object.treadCount ?? 0)]);
+  } else if (object.type === 'rail') {
+    if (object.profile) rows.push(['Profile', object.profile]);
+    describeRail(object, plan).forEach((segment) => {
+      rows.push([
+        `Segment ${segment.index + 1}`,
+        `${segment.slope === 'sloped' ? 'Sloped' : 'Level'} · ${segment.planInches == null ? 'needs scale' : formatInches(segment.planInches)}`,
+      ]);
+    });
+    (object.points || []).forEach((point, index) => {
+      if (!point.snap) return;
+      const joined = point.snap.kind === 'missing' ? 'needs reassignment' : point.snap.kind;
+      rows.push([`End ${index + 1}`, `${joined} · ${point.snap.style || 'terminates'}`]);
+    });
+  } else if (object.type === 'fitting') {
+    rows.push(['Fitting', object.fittingKind || 'Not set']);
+    if (object.sharedKey) rows.push(['Shared key', object.sharedKey]);
   }
-  if (object.type === 'flight') {
-    return (
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-        <TextField size="small" label="Width in" type="number" value={object.widthIn ?? ''} onChange={(event) => onChange({ widthIn: Number(event.target.value) })} />
-        <TextField size="small" label="Length in" type="number" value={object.lengthIn ?? ''} onChange={(event) => onChange({ lengthIn: Number(event.target.value) })} />
-        <TextField size="small" label="Treads" type="number" value={object.treadCount ?? 0} onChange={(event) => onChange({ treadCount: Number(event.target.value) })} />
-        <TextField size="small" label="Up direction °" type="number" value={object.rotation ?? 0} onChange={(event) => onChange({ rotation: Number(event.target.value) })} />
-        <EdgeChecks count={4} labels={['Start', 'Right', 'End', 'Left']} selected={object.mountingEdges || []} onChange={(mountingEdges) => onChange({ mountingEdges })} />
-      </Box>
-    );
+  if (object.mountingEdges?.length) {
+    rows.push([
+      'Mounting edges',
+      object.mountingEdges
+        .map((index) => (object.type === 'flight' ? FLIGHT_EDGES[index] : null) || `Edge ${index + 1}`)
+        .join(', '),
+    ]);
   }
-  if (object.type === 'wall' || object.type === 'landing') {
-    const count = object.type === 'landing' ? (object.points || []).length : Math.max(0, (object.points || []).length - 1);
-    return <EdgeChecks count={count} labels={Array.from({ length: count }, (_, index) => `Edge ${index + 1}`)} selected={object.mountingEdges || []} onChange={(mountingEdges) => onChange({ mountingEdges })} />;
-  }
-  if (object.type === 'rail') {
-    const described = describeRail(object, plan);
-    return (
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-        <TextField size="small" label="Profile" value={object.profile || ''} onChange={(event) => onChange({ profile: event.target.value })} />
-        {described.map((segment) => {
-          const stored = object.segments?.[segment.index] || { slope: 'level' };
-          return (
-            <Box key={segment.index} sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
-              <Typography variant="caption">Segment {segment.index + 1}</Typography>
-              <Typography variant="caption" color="text.secondary">
-                Plan {segment.planInches == null ? 'needs scale' : formatInches(segment.planInches)}
-                {segment.pending ? ` · ${segment.pending}` : segment.actualInches != null ? ` · rail ${formatInches(segment.actualInches)}` : ''}
-              </Typography>
-              <TextField
-                select
-                size="small"
-                label="Run"
-                value={stored.slope === 'sloped' ? 'sloped' : 'level'}
-                onChange={(event) => {
-                  const segments = [...(object.segments || [])];
-                  segments[segment.index] = { ...stored, slope: event.target.value };
-                  onChange({ segments });
-                }}
-              >
-                <MenuItem value="level">Level</MenuItem>
-                <MenuItem value="sloped">Sloped</MenuItem>
-              </TextField>
-              {stored.slope === 'sloped' && (
-                <>
-                  <TextField size="small" label="Pitch °" type="number" value={stored.pitch ?? ''} onChange={(event) => {
-                    const segments = [...(object.segments || [])];
-                    segments[segment.index] = { ...stored, pitch: Number(event.target.value) };
-                    onChange({ segments });
-                  }} sx={{ width: 90 }} />
-                  <TextField size="small" label="Rise" type="number" value={stored.rise ?? ''} onChange={(event) => {
-                    const segments = [...(object.segments || [])];
-                    segments[segment.index] = { ...stored, rise: Number(event.target.value) };
-                    onChange({ segments });
-                  }} sx={{ width: 80 }} />
-                  <TextField size="small" label="Run" type="number" value={stored.run ?? ''} onChange={(event) => {
-                    const segments = [...(object.segments || [])];
-                    segments[segment.index] = { ...stored, run: Number(event.target.value) };
-                    onChange({ segments });
-                  }} sx={{ width: 80 }} />
-                  <TextField size="small" label="Field length in" type="number" value={stored.fieldInches ?? ''} onChange={(event) => {
-                    const segments = [...(object.segments || [])];
-                    segments[segment.index] = { ...stored, fieldInches: Number(event.target.value) };
-                    onChange({ segments });
-                  }} sx={{ width: 130 }} />
-                </>
-              )}
-            </Box>
-          );
-        })}
-        {(object.points || []).map((point, index) => (
-          point.snap ? (
-            <Box key={index} sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-              <Typography variant="caption">
-                End {index + 1}{point.snap.kind === 'missing' ? ' · needs reassignment' : ` · ${point.snap.kind}`}
-              </Typography>
-              <TextField select size="small" label="Connection" value={point.snap.style || 'terminates'} onChange={(event) => onPoint(index, { snap: { ...point.snap, style: event.target.value } })}>
-                <MenuItem value="terminates">Terminates</MenuItem>
-                <MenuItem value="continues">Continues</MenuItem>
-                <MenuItem value="wall">Wall</MenuItem>
-              </TextField>
-              <TextField size="small" label="Fitting" value={point.snap.fittingKind || ''} onChange={(event) => onPoint(index, { snap: { ...point.snap, fittingKind: event.target.value } })} />
-              <TextField size="small" label="Shared fitting" value={point.snap.fittingKey || ''} onChange={(event) => onPoint(index, { snap: { ...point.snap, fittingKey: event.target.value } })} />
-            </Box>
-          ) : null
-        ))}
-        <Button
-          size="small"
-          onClick={() => {
-            if (!object.points || object.points.length < 2) return;
-            const index = object.points.length - 2;
-            const a = object.points[index];
-            const b = object.points[index + 1];
-            const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-            const points = [...object.points.slice(0, index + 1), mid, ...object.points.slice(index + 1)];
-            const seg = object.segments?.[index] || { slope: 'level' };
-            const segments = [...(object.segments || []).slice(0, index), { ...seg }, { ...seg }, ...(object.segments || []).slice(index + 1)];
-            onChange({ points, segments });
-          }}
-        >
-          Insert bend
-        </Button>
-      </Box>
-    );
-  }
-  if (object.type === 'fitting') {
-    return (
-      <Box sx={{ display: 'flex', gap: 1 }}>
-        <TextField size="small" label="Fitting" value={object.fittingKind || ''} onChange={(event) => onChange({ fittingKind: event.target.value })} />
-        <TextField size="small" label="Shared key" value={object.sharedKey || ''} onChange={(event) => onChange({ sharedKey: event.target.value })} />
-      </Box>
-    );
-  }
-  return <Typography variant="body2">Mounting edge. Delete removes it.</Typography>;
-}
-
-function EdgeChecks({
-  count,
-  labels,
-  selected,
-  onChange,
-}: {
-  count: number;
-  labels: string[];
-  selected: number[];
-  onChange: (next: number[]) => void;
-}) {
+  const area = entityAreaSqIn(object, scale);
+  if (area != null) rows.push(['Area', formatArea(area)]);
   return (
-    <Box sx={{ display: 'flex', flexWrap: 'wrap' }}>
-      {Array.from({ length: count }, (_, index) => (
-        <FormControlLabel
-          key={index}
-          control={(
-            <Switch
-              size="small"
-              checked={selected.includes(index)}
-              onChange={() => {
-                const set = new Set(selected);
-                if (set.has(index)) set.delete(index);
-                else set.add(index);
-                onChange([...set]);
-              }}
-            />
-          )}
-          label={labels[index] || `Edge ${index + 1}`}
-        />
+    <Box sx={{ fontSize: 13 }}>
+      <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }}>{entityLabel(object)}</Typography>
+      {rows.map(([label, value]) => (
+        <Box key={label} sx={{ display: 'flex', gap: 1.5, py: 0.15 }}>
+          <Box component="span" sx={{ color: 'text.secondary', minWidth: 84 }}>{label}</Box>
+          <Box component="span" sx={{ fontVariantNumeric: 'tabular-nums' }}>{value}</Box>
+        </Box>
       ))}
     </Box>
   );
