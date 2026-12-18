@@ -311,7 +311,7 @@ function JobDetailModal({
   startEditing = false,
   sx = {},
   hideSensitive = false,
-  onRequestSensitiveUnlock = () => {},
+  onRequestSensitiveUnlock = undefined,
   shopDisplayMode = false,
 }) {
   const location = useLocation();
@@ -1329,16 +1329,18 @@ function JobDetailModal({
                 <Typography variant="caption" color="text.disabled">
                   Financials hidden
                 </Typography>
-                <Tooltip title="Unlock financial amounts">
-                  <IconButton
-                    size="small"
-                    onClick={() => onRequestSensitiveUnlock?.()}
-                    sx={{ color: 'text.secondary', p: 0.25 }}
-                    aria-label="Unlock financial amounts"
-                  >
-                    <LockIcon sx={{ fontSize: '0.95rem' }} />
-                  </IconButton>
-                </Tooltip>
+                {onRequestSensitiveUnlock ? (
+                  <Tooltip title="Unlock financial amounts">
+                    <IconButton
+                      size="small"
+                      onClick={() => onRequestSensitiveUnlock()}
+                      sx={{ color: 'text.secondary', p: 0.25 }}
+                      aria-label="Unlock financial amounts"
+                    >
+                      <LockIcon sx={{ fontSize: '0.95rem' }} />
+                    </IconButton>
+                  </Tooltip>
+                ) : null}
               </Box>
             ) : (
               <Box
@@ -2015,15 +2017,19 @@ function JobDetailModal({
           <Box>
             {hideFinancials ? (
               <Paper sx={{ p: 4, textAlign: 'center' }}>
-                <Tooltip title="Unlock financial amounts">
-                  <IconButton
-                    onClick={() => onRequestSensitiveUnlock?.()}
-                    aria-label="Unlock financial amounts"
-                    sx={{ color: 'text.secondary' }}
-                  >
-                    <LockIcon sx={{ fontSize: 40 }} />
-                  </IconButton>
-                </Tooltip>
+                {onRequestSensitiveUnlock ? (
+                  <Tooltip title="Unlock financial amounts">
+                    <IconButton
+                      onClick={() => onRequestSensitiveUnlock()}
+                      aria-label="Unlock financial amounts"
+                      sx={{ color: 'text.secondary' }}
+                    >
+                      <LockIcon sx={{ fontSize: 40 }} />
+                    </IconButton>
+                  </Tooltip>
+                ) : (
+                  <Typography color="text.secondary">Financials hidden</Typography>
+                )}
               </Paper>
             ) : (
               <>
@@ -2058,11 +2064,11 @@ function JobDetailModal({
               bgcolor: dragActive ? 'action.selected' : 'transparent',
             }}
           >
-            {hideFinancials ? (
+            {hideFinancials && onRequestSensitiveUnlock ? (
               <Paper sx={{ p: 4, textAlign: 'center' }}>
                 <Tooltip title="Unlock financial amounts">
                   <IconButton
-                    onClick={() => onRequestSensitiveUnlock?.()}
+                    onClick={() => onRequestSensitiveUnlock()}
                     aria-label="Unlock financial amounts"
                     sx={{ color: 'text.secondary' }}
                   >

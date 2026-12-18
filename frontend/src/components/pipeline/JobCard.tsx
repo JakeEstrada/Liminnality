@@ -16,6 +16,7 @@ function JobCard(props: Record<string, unknown>) {
     canModify = true,
     minHeightPx = DEFAULT_JOB_CARD_MIN_HEIGHT_PX,
     narrow = false,
+    hideFinancials = false,
   } = props as {
     job: Record<string, unknown> & {
       schedule?: { startDate?: string; entries?: Array<{ startDate?: string }> };
@@ -43,6 +44,7 @@ function JobCard(props: Record<string, unknown>) {
     minHeightPx?: number;
     /** Phone columns are ~80px wide: one truncated line, no description. */
     narrow?: boolean;
+    hideFinancials?: boolean;
     onUpdate?: unknown;
     onStageChange?: unknown;
   };
@@ -304,7 +306,7 @@ function JobCard(props: Record<string, unknown>) {
               </IconButton>
             </Tooltip>
           ) : null}
-          {paymentSquares.length ? (
+          {!hideFinancials && paymentSquares.length ? (
             <Tooltip
               title={
                 <Box sx={{ whiteSpace: 'pre-line' }}>

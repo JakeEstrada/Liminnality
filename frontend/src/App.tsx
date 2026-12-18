@@ -8,6 +8,7 @@ import { Box, useTheme } from '@mui/material';
 import { Routes, Route, Navigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { FinancialPinLockProvider } from './context/FinancialPinLockContext';
+import { ShopDisplaySettingsProvider } from './context/ShopDisplaySettingsContext';
 import FinancialPinUnlockDialogHost from './components/common/FinancialPinUnlockDialogHost';
 import UserAuditTracker from './components/common/UserAuditTracker';
 import MainLayout from './components/layout/MainLayout';
@@ -91,6 +92,7 @@ function App(): JSX.Element | null {
 
   return (
     <FinancialPinLockProvider>
+    <ShopDisplaySettingsProvider>
     <Box
       sx={{
         minHeight: '100vh',
@@ -279,6 +281,7 @@ function App(): JSX.Element | null {
     </Box>
     <FinancialPinUnlockDialogHost />
     <UserAuditTracker />
+    </ShopDisplaySettingsProvider>
     </FinancialPinLockProvider>
   );
 }

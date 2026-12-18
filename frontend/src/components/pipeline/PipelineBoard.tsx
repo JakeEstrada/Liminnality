@@ -476,25 +476,27 @@ function PipelineBoard({
                 }}
               >
                 {hideSensitive ? (
-                  <Tooltip title="Unlock stage totals">
-                    <IconButton
-                      size="small"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRequestSensitiveUnlock?.();
-                      }}
-                      sx={{
-                        color: theme.palette.primary.main,
-                        p: 0,
-                        width: 18,
-                        height: 18,
-                        mt: -0.125,
-                      }}
-                      aria-label="Unlock stage totals"
-                    >
-                      <LockIcon sx={{ fontSize: '0.8rem' }} />
-                    </IconButton>
-                  </Tooltip>
+                  onRequestSensitiveUnlock ? (
+                    <Tooltip title="Unlock stage totals">
+                      <IconButton
+                        size="small"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRequestSensitiveUnlock();
+                        }}
+                        sx={{
+                          color: theme.palette.primary.main,
+                          p: 0,
+                          width: 18,
+                          height: 18,
+                          mt: -0.125,
+                        }}
+                        aria-label="Unlock stage totals"
+                      >
+                        <LockIcon sx={{ fontSize: '0.8rem' }} />
+                      </IconButton>
+                    </Tooltip>
+                  ) : null
                 ) : (
                   <Typography
                     variant="body2"
@@ -595,6 +597,7 @@ function PipelineBoard({
                 onContextMenu={onJobContextMenu}
                 canModify={canModifyPipeline()}
                 narrow={isMobile}
+                hideFinancials={hideSensitive}
               />
             ))
           ) : (

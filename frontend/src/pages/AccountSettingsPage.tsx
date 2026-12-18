@@ -23,6 +23,8 @@ import {
   DialogActions,
   Switch,
   FormControlLabel,
+  Tabs,
+  Tab,
 } from '@mui/material';
 import {
   Person as PersonIcon,
@@ -39,6 +41,7 @@ import ProfilePhotoFieldPreview from '../components/common/ProfilePhotoFieldPrev
 import { useTheme } from '@mui/material/styles';
 import { useShopViewSensitive, SHOP_VIEW_SENSITIVE_PIN } from '../hooks/useShopViewSensitive';
 import { useFinancialPinLockContext } from '../context/FinancialPinLockContext';
+import { useShopDisplaySettings } from '../context/ShopDisplaySettingsContext';
 import {
   NAV_VISIBILITY_ITEMS,
   hiddenNavPathsForUser,
@@ -50,10 +53,13 @@ import {
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 
 function AccountSettingsPage() {
-  const { user: currentUser, fetchCurrentUser, isSuperAdmin } = useAuth();
+  const { user: currentUser, fetchCurrentUser, isSuperAdmin, isAdmin } = useAuth();
   const theme = useTheme();
   const { isShopViewRole, sensitiveUnlocked, setSensitiveUnlocked } = useShopViewSensitive(currentUser?.role);
   const financialPin = useFinancialPinLockContext();
+  const shopDisplay = useShopDisplaySettings();
+  const [settingsTab, setSettingsTab] = useState('account');
+  const canEditShopFinancials = Boolean(isAdmin());
   const [loading, setLoading] = useState(true);
   const [userData, setUserData] = useState(null);
   const [updating, setUpdating] = useState(false);
@@ -297,6 +303,57 @@ function AccountSettingsPage() {
         </Typography>
       </Box>
 
+      <Tabs
+        value={settingsTab}
+        onChange={(_, next) => setSettingsTab(next)}
+        sx={{ mb: 3, borderBottom: 1, borderColor: 'divider' }}
+      >
+        <Tab value="account" label="Account" sx={{ textTransform: 'none' }} />
+        <Tab value="financial" label="Financial data" sx={{ textTransform: 'none' }} />
+      </Tabs>
+
+      {settingsTab === 'financial' ? (
+        <Paper
+          elevation={0}
+          sx={{
+            borderRadius: '16px',
+            p: 4,
+            mb: 3,
+            background: theme.palette.background.paper,
+            boxShadow:
+              theme.palette.mode === 'dark'
+                ? '0 2px 12px rgba(0, 0, 0, 0.35)'
+                : '0 2px 12px rgba(0, 0, 0, 0.06)',
+          }}
+        >
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mb: 2 }}>
+            <LockIcon sx={{ fontSize: 28, color: 'primary.main' }} />
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              Shop display
+            </Typography>
+            <InfoTip title="The shop TV is the full-screen dashboard, pipeline, calendar, and customers. Turning this off hides prices, job totals, and payment amounts on those screens. Office screens keep their numbers." />
+          </Box>
+          <FormControlLabel
+            control={(
+              <Switch
+                checked={shopDisplay.showFinancials}
+                disabled={!canEditShopFinancials || shopDisplay.saving}
+                onChange={(event) => {
+                  void shopDisplay.setShowFinancials(event.target.checked).catch(() => {
+                    toast.error('Could not save the shop display setting');
+                  });
+                }}
+              />
+            )}
+            label={shopDisplay.showFinancials ? 'Show financial data on the shop display' : 'Hide financial data on the shop display'}
+          />
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5, maxWidth: 560 }}>
+            Off hides prices, job totals, and payment amounts on the shop TV. The office keeps its numbers.
+            {canEditShopFinancials ? '' : ' An admin can change this.'}
+          </Typography>
+        </Paper>
+      ) : (
+      <>
       {/* Account Information Section */}
       <Paper
         elevation={0}
@@ -768,6 +825,8 @@ function AccountSettingsPage() {
           </Button>
         </DialogActions>
       </Dialog>
+      </>
+      )}
     </Container>
   );
 }

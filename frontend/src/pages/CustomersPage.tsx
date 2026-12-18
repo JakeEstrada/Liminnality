@@ -68,6 +68,7 @@ import { formatMoney } from '../utils/paymentSchedule';
 import { useAuth } from '../context/AuthContext';
 import { useShopViewSensitive } from '../hooks/useShopViewSensitive';
 import { useFinancialPinLockContext } from '../context/FinancialPinLockContext';
+import { useShopDisplaySettings } from '../context/ShopDisplaySettingsContext';
 import { JOB_SOURCE_OPTIONS, formatJobSourceWithCompany, clipReferralCompany } from '../utils/jobSources';
 import ReferralCompanyField, { rememberReferralCompany } from '../components/common/ReferralCompanyField';
 import { useTenantRealtimeRefresh } from '../hooks/useSocketSubscription';
@@ -84,7 +85,10 @@ function CustomersPage({ viewMode = false, externalViewControls = false }) {
   const tenantRoom = getTenantRoom(tenantIdForBranding);
   const { isShopViewRole, hideSensitive: shopHideSensitive } = useShopViewSensitive(user?.role);
   const financialPin = useFinancialPinLockContext();
-  const hideSensitive = shopHideSensitive || financialPin.hideFinancials;
+  const { hideShopFinancials } = useShopDisplaySettings();
+  const hideShopDollars = viewMode && hideShopFinancials;
+  const hideSensitive = shopHideSensitive || financialPin.hideFinancials || hideShopDollars;
+  const unlockFinancials = hideShopDollars ? undefined : financialPin.openUnlockDialog;
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -1673,7 +1677,7 @@ function CustomersPage({ viewMode = false, externalViewControls = false }) {
         onJobArchive={handleJobDeletedOrArchived}
         sx={(theme) => ({ zIndex: theme.zIndex.modal + 2 })}
         hideSensitive={hideSensitive}
-        onRequestSensitiveUnlock={financialPin.openUnlockDialog}
+        onRequestSensitiveUnlock={unlockFinancials}
         shopDisplayMode={isReadonlyView}
       />
       <Dialog open={shareDialogOpen} onClose={handleCloseShareDialog} maxWidth="sm" fullWidth>

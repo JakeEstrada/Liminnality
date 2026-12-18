@@ -7,6 +7,8 @@ import { format, subDays } from 'date-fns';
 import { useEffect, useState } from 'react';
 import DashboardInsightGrid from '../components/dashboard/DashboardInsightGrid';
 import { useAuth } from '../context/AuthContext';
+import { useFinancialPinLockContext } from '../context/FinancialPinLockContext';
+import { useShopDisplaySettings } from '../context/ShopDisplaySettingsContext';
 import { useShopViewSensitive } from '../hooks/useShopViewSensitive';
 import api from '../utils/axios';
 
@@ -41,7 +43,10 @@ const EMPTY_MIX: PipelineSlice[] = [
 
 export default function KioskDashboardPage() {
   const { user, isSuperAdmin } = useAuth();
-  const { hideSensitive } = useShopViewSensitive(user?.role);
+  const { hideSensitive: shopHideSensitive } = useShopViewSensitive(user?.role);
+  const financialPin = useFinancialPinLockContext();
+  const { hideShopFinancials } = useShopDisplaySettings();
+  const hideSensitive = shopHideSensitive || financialPin.hideFinancials || hideShopFinancials;
   const [loading, setLoading] = useState(true);
   const [activities, setActivities] = useState<ActivityRow[]>([]);
   const [traffic, setTraffic] = useState<TrafficPoint[] | null>(null);

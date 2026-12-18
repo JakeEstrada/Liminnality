@@ -62,6 +62,7 @@ import { stageConflictMessage } from '../utils/stageConflict';
 import { applyJobRealtimeToList, isActiveCalendarJob } from '../utils/realtimeJobs';
 import { useShopViewSensitive } from '../hooks/useShopViewSensitive';
 import { useFinancialPinLockContext } from '../context/FinancialPinLockContext';
+import { useShopDisplaySettings } from '../context/ShopDisplaySettingsContext';
 import EmployeeSmsRecipientField, {
   parseSmsRecipientSelection,
 } from '../components/common/EmployeeSmsRecipientField';
@@ -1839,7 +1840,10 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
   const { user, canModifyCalendar, canViewCalendar, tenantIdForBranding } = useAuth();
   const { hideSensitive: shopHideSensitive } = useShopViewSensitive(user?.role);
   const financialPin = useFinancialPinLockContext();
-  const hideSensitive = shopHideSensitive || financialPin.hideFinancials;
+  const { hideShopFinancials } = useShopDisplaySettings();
+  const hideShopDollars = tvMode && hideShopFinancials;
+  const hideSensitive = shopHideSensitive || financialPin.hideFinancials || hideShopDollars;
+  const unlockFinancials = hideShopDollars ? undefined : financialPin.openUnlockDialog;
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const [currentDate, setCurrentDate] = useState(new Date());
   const [benchJobs, setBenchJobs] = useState([]);
@@ -3315,7 +3319,7 @@ function CalendarPage({ tvMode = false, externalViewControls = false }) {
           fetchJobs();
         }}
         hideSensitive={hideSensitive}
-        onRequestSensitiveUnlock={financialPin.openUnlockDialog}
+        onRequestSensitiveUnlock={unlockFinancials}
         shopDisplayMode={tvMode}
       />
 

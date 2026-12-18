@@ -108,6 +108,14 @@ const tenantSchema = new mongoose.Schema(
         enabled: { type: Boolean, default: true },
       },
     ],
+    /**
+     * Dollar amounts on the shop TV (dashboard, pipeline, calendar, customers).
+     * Missing means show, so existing shops keep today's behavior until someone turns it off.
+     */
+    showShopFinancials: {
+      type: Boolean,
+      default: true,
+    },
     /** Advertising dollars entered on the Metrics page. */
     adSpend: [
       {

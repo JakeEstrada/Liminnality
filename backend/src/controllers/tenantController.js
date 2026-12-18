@@ -1,5 +1,7 @@
 const Tenant = require('../models/Tenant');
 const { sanitizeRecipients, sanitizePhoneNumbers } = require('../services/paymentNotificationService');
+const { publishShopDisplayUpdated } = require('../services/eventBus');
+const { showShopFinancialsFromTenant } = require('../utils/shopDisplaySettings');
 const { getFileStream, deleteStoredFileBinary } = require('./fileController');
 
 // 1x1 transparent PNG — used when a tenant has no logo yet so <img> requests don't 404 cross-origin.
@@ -697,6 +699,52 @@ async function updateTenantCannedSmsTemplates(req, res) {
   }
 }
 
+/** Any signed-in user can read this. The shop TV uses it to decide whether to show dollar amounts. */
+async function getShopDisplaySettings(req, res) {
+  try {
+    const tenantId = req.user.tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Your account is not linked to an organization.' });
+    }
+    const tenant = await Tenant.findById(tenantId).select('showShopFinancials').lean();
+    if (!tenant) {
+      return res.status(404).json({ error: 'Organization not found' });
+    }
+    res.json({ showFinancials: showShopFinancialsFromTenant(tenant) });
+  } catch (error) {
+    console.error('getShopDisplaySettings:', error);
+    res.status(500).json({ error: error.message || 'Failed to load shop display settings' });
+  }
+}
+
+/** Admins turn financial data on or off for every shop TV in the organization. */
+async function updateShopDisplaySettings(req, res) {
+  try {
+    if (!req.user || !['super_admin', 'admin'].includes(req.user.role)) {
+      return res.status(403).json({ error: 'You do not have permission to update shop display settings.' });
+    }
+    const tenantId = req.user.tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Your account is not linked to an organization.' });
+    }
+    if (typeof req.body?.showFinancials !== 'boolean') {
+      return res.status(400).json({ error: 'showFinancials must be true or false.' });
+    }
+    const tenant = await Tenant.findById(tenantId);
+    if (!tenant) {
+      return res.status(404).json({ error: 'Organization not found' });
+    }
+    tenant.showShopFinancials = req.body.showFinancials;
+    await tenant.save();
+    const showFinancials = showShopFinancialsFromTenant(tenant);
+    publishShopDisplayUpdated(req.app.get('io'), tenantId, showFinancials);
+    res.json({ showFinancials });
+  } catch (error) {
+    console.error('updateShopDisplaySettings:', error);
+    res.status(500).json({ error: error.message || 'Failed to save shop display settings' });
+  }
+}
+
 module.exports = {
   uploadTenantLogo,
   uploadTenantLogoLight,
@@ -714,4 +762,6 @@ module.exports = {
   updateTenantPipelineSmsTemplates,
   getTenantCannedSmsTemplates,
   updateTenantCannedSmsTemplates,
+  getShopDisplaySettings,
+  updateShopDisplaySettings,
 };

@@ -281,6 +281,16 @@ function publishSmsInboundCreated(io, tenantId, message) {
   });
 }
 
+function publishShopDisplayUpdated(io, tenantId, showFinancials) {
+  const roomId = tenantId ? String(tenantId) : '';
+  if (!roomId) return;
+  safeEmit(io, `tenant:${roomId}`, 'shop.display.updated', {
+    type: 'shop.display.updated',
+    tenantId: roomId,
+    showFinancials: showFinancials !== false,
+  });
+}
+
 function publishWebsiteAnalyticsCreated(io, tenantId, event) {
   const roomId = tenantId ? String(tenantId) : '';
   if (!roomId || !event?.id) return;
@@ -310,5 +320,6 @@ module.exports = {
   publishRfidEmployeeProfileUpdated,
   publishUserAuditCreated,
   publishSmsInboundCreated,
+  publishShopDisplayUpdated,
   publishWebsiteAnalyticsCreated,
 };

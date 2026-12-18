@@ -12,6 +12,11 @@ export function isShopDisplayPath(pathname: string): boolean {
   );
 }
 
+/** The shop TV hides prices only when that screen is the shop display and the setting is off. */
+export function shopDisplayHidesFinancials(showFinancials: boolean, onShopDisplay: boolean): boolean {
+  return onShopDisplay && showFinancials === false;
+}
+
 export function shopDisplayCustomerPath(customerId: string): string {
   return `/customers-view?customerId=${encodeURIComponent(String(customerId))}`;
 }

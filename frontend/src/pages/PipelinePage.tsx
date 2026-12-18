@@ -50,6 +50,7 @@ import { useSocketSubscription } from '../hooks/useSocketSubscription';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useShopViewSensitive } from '../hooks/useShopViewSensitive';
 import { useFinancialPinLockContext } from '../context/FinancialPinLockContext';
+import { useShopDisplaySettings } from '../context/ShopDisplaySettingsContext';
 import { getConnectedSocketId, getSocket, getTenantRoom } from '../services/socket';
 import { applyJobRealtimeToList, isActivePipelineJob } from '../utils/realtimeJobs';
 import { stageConflictMessage } from '../utils/stageConflict';
@@ -119,7 +120,10 @@ function PipelinePage({ tvMode = false, externalViewControls = false }) {
   const [stageSmsPrompt, setStageSmsPrompt] = useState(null);
   const { isShopViewRole, hideSensitive: shopHideSensitive } = useShopViewSensitive(user?.role);
   const financialPin = useFinancialPinLockContext();
-  const hideSensitive = shopHideSensitive || financialPin.hideFinancials;
+  const { hideShopFinancials } = useShopDisplaySettings();
+  const hideShopDollars = tvMode && hideShopFinancials;
+  const hideSensitive = shopHideSensitive || financialPin.hideFinancials || hideShopDollars;
+  const unlockFinancials = hideShopDollars ? undefined : financialPin.openUnlockDialog;
 
   // Phones show the board only — tasks and appointments live on the desktop pipeline.
   const showTasksAndAppointments = !isShopViewRole && !tvMode && !isMobile;
@@ -866,7 +870,7 @@ function PipelinePage({ tvMode = false, externalViewControls = false }) {
             onCustomLayoutSaved={refreshPipelineLayouts}
             onCustomLayoutDeleted={handleCustomLayoutDeleted}
             hideSensitive={hideSensitive}
-            onRequestSensitiveUnlock={financialPin.openUnlockDialog}
+            onRequestSensitiveUnlock={unlockFinancials}
           />
         )}
 
@@ -890,7 +894,7 @@ function PipelinePage({ tvMode = false, externalViewControls = false }) {
           }}
           onJobDataChanged={handleJobDataChanged}
           hideSensitive={hideSensitive}
-          onRequestSensitiveUnlock={financialPin.openUnlockDialog}
+          onRequestSensitiveUnlock={unlockFinancials}
           shopDisplayMode={tvMode}
         />
 
@@ -1019,7 +1023,7 @@ function PipelinePage({ tvMode = false, externalViewControls = false }) {
             onJobArchive={handleJobArchive}
             onJobDataChanged={handleJobDataChanged}
             hideSensitive={hideSensitive}
-            onRequestSensitiveUnlock={financialPin.openUnlockDialog}
+            onRequestSensitiveUnlock={unlockFinancials}
             shopDisplayMode={tvMode}
           />
         )}
