@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanObject, Point } from '@paarth/floor-plan-engine';
 import {
+  arcBulge,
+  arcMiddle,
   blankGridDots,
   clampSheetScale,
   closeLineQuad,
+  objectVertices,
   quadToRect,
   rectOriginForAim,
   sheetScaleFromWheel,
   snapDraftPoint,
+  snapLinePoint,
 } from './cadDrafting';
 
 const scale = 2.5;
@@ -66,6 +70,78 @@ describe('closeLineQuad', () => {
       line('c', { x: 40, y: 20 }, { x: 0, y: 20 }),
     ];
     expect(closeLineQuad(objects, 'c', 1)).toBeNull();
+  });
+
+  it('still closes lines that were saved before they kept the Line name', () => {
+    const objects = [
+      line('a', { x: 0, y: 0 }, { x: 40, y: 0 }),
+      line('b', { x: 40, y: 0 }, { x: 40, y: 20 }),
+      line('c', { x: 40, y: 20 }, { x: 0, y: 20 }),
+      line('d', { x: 0, y: 20 }, { x: 0, y: 0 }),
+    ].map((obj) => (obj.id === 'd' ? obj : { ...obj, name: undefined }));
+    expect(closeLineQuad(objects, 'd', 1)?.removeIds.sort()).toEqual(['a', 'b', 'c', 'd']);
+  });
+});
+
+describe('snapLinePoint', () => {
+  const loose = { radius: 10, axisRadius: 8, gridPitch: pitch, gridRadius: 6 };
+
+  it('leaves a point between grid dots where it was drawn', () => {
+    expect(snapLinePoint({ x: 44, y: 51 }, [], scale, loose)).toEqual({ x: 44, y: 51, kind: 'free' });
+  });
+
+  it('takes a grid dot only inside the small grid radius', () => {
+    expect(snapLinePoint({ x: 32, y: 58 }, [], scale, loose)).toEqual({ x: 30, y: 60, kind: 'grid' });
+  });
+
+  it('locks a nearly level line to horizontal', () => {
+    const snapped = snapLinePoint({ x: 200, y: 6 }, [], scale, { radius: 10, axisRadius: 8, from: { x: 0, y: 0 } });
+    expect(snapped).toEqual({ x: 200, y: 0, kind: 'axis', axis: 'x' });
+  });
+
+  it('locks a long line that is within a few degrees of vertical', () => {
+    const snapped = snapLinePoint({ x: 15, y: 400 }, [], scale, { radius: 10, axisRadius: 8, from: { x: 0, y: 0 } });
+    expect(snapped).toMatchObject({ x: 0, y: 400, kind: 'axis', axis: 'y' });
+  });
+
+  it('prefers an endpoint over the axis lock', () => {
+    const objects = [line('a', { x: 200, y: 5 }, { x: 260, y: 40 })];
+    const snapped = snapLinePoint({ x: 198, y: 6 }, objects, scale, { radius: 10, axisRadius: 8, from: { x: 0, y: 0 } });
+    expect(snapped).toEqual({ x: 200, y: 5, kind: 'vertex' });
+  });
+
+  it('stops a locked line where it crosses another line', () => {
+    const objects = [line('a', { x: 150, y: -50 }, { x: 150, y: 80 })];
+    const snapped = snapLinePoint({ x: 146, y: 3 }, objects, scale, { radius: 10, axisRadius: 8, from: { x: 0, y: 0 } });
+    expect(snapped).toMatchObject({ x: 150, y: 0, kind: 'edge', axis: 'x' });
+  });
+
+  it('lines a locked line up with a corner it is level with', () => {
+    const objects = [line('a', { x: 120, y: 90 }, { x: 180, y: 90 })];
+    const snapped = snapLinePoint({ x: 123, y: 2 }, objects, scale, { radius: 10, axisRadius: 8, from: { x: 0, y: 0 } });
+    expect(snapped).toEqual({ x: 120, y: 0, kind: 'axis', axis: 'x', align: { x: 120, y: 90 } });
+  });
+
+  it('sits on a line when nothing else is close', () => {
+    const objects = [line('a', { x: 0, y: 0 }, { x: 100, y: 0 })];
+    expect(snapLinePoint({ x: 40, y: 4 }, objects, scale, loose)).toEqual({ x: 40, y: 0, kind: 'edge' });
+  });
+});
+
+describe('arcs', () => {
+  it('locks the bulge to a half circle near one', () => {
+    const start = { x: 0, y: 0 };
+    const end = { x: 100, y: 0 };
+    const near = arcBulge(start, end, { x: 50, y: 48 }, 5);
+    expect(near).toEqual({ bulge: 50, half: true });
+    expect(arcMiddle(start, end, near.bulge)).toEqual({ x: 50, y: 50 });
+    expect(arcBulge(start, end, { x: 50, y: -20 }, 5)).toEqual({ bulge: -20, half: false });
+  });
+
+  it('snaps to the ends and middle of an arc, not every sample', () => {
+    const points = Array.from({ length: 25 }, (_, index) => ({ x: index * 4, y: Math.sin((index / 24) * Math.PI) * 30 }));
+    const arc = { id: 'arc', type: 'wall', name: 'Arc', points } as PlanObject;
+    expect(objectVertices(arc, scale)).toEqual([points[0], points[24], points[12]]);
   });
 });
 

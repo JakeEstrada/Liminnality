@@ -49,6 +49,9 @@ import api from '../utils/axios';
 import { useAuth } from '../context/AuthContext';
 import {
   applyLineSplits,
+  ARC_STEPS,
+  arcBulge,
+  arcMiddle,
   arrayCopies,
   blankGridDots,
   blankGridPitch,
@@ -71,7 +74,9 @@ import {
   selectionBounds,
   sheetScaleFromWheel,
   snapDraftPoint,
+  snapLinePoint,
   snapOffsetToCorners,
+  type LineSnap,
 } from './cadDrafting';
 
 const SELECT_STROKE = '#106a9b';
@@ -146,9 +151,8 @@ type RailDraft = {
   dragging: boolean;
   rawStart?: Point;
 };
-type CurveStep =
-  | { phase: 'around'; start: DraftPoint }
-  | { phase: 'end'; start: DraftPoint; around: Point };
+/** Two-point arc: first the chord, then the bulge. */
+type ArcDraft = { start: Point; end: Point | null };
 
 const HARDWARE_GROUPS: Array<{ label: string; codes: string[] }> = [
   { label: 'L.B.   .57N   P.W.', codes: ['L.B.', '.57N', 'P.W.'] },
@@ -178,10 +182,7 @@ const DRAW_TOOLS: Array<{ id: Tool; label: string; key?: string }> = [
   { id: 'newel', label: 'Newel', key: 'N' },
   { id: 'curve', label: 'Curve', key: 'C' },
   { id: 'wall', label: 'Wall' },
-  { id: 'landing', label: 'Landing' },
-  { id: 'flight', label: 'Stair' },
   { id: 'mountEdge', label: 'Mounting edge' },
-  { id: 'calibrate', label: 'Calibrate' },
   { id: 'fitting', label: 'Fitting' },
   { id: 'pan', label: 'Pan', key: 'H' },
 ];
@@ -505,6 +506,43 @@ function alignPosts(list: PlanObject[], x: number, y: number, threshold: number,
 }
 
 const PLAN_INK = '#3a3d46';
+
+const SNAP_INK: Partial<Record<LineSnap['kind'], string>> = {
+  vertex: '#2e7d32',
+  midpoint: '#00acc1',
+  edge: '#c62828',
+  grid: '#106a9b',
+};
+
+/** Horizontal draws red and vertical draws green while a line is locked to that axis. */
+function axisInk(axis?: 'x' | 'y') {
+  if (axis === 'x') return '#d32f2f';
+  if (axis === 'y') return '#2e7d32';
+  return PLAN_INK;
+}
+
+function snapLabel(snap: LineSnap) {
+  if (snap.kind === 'vertex') return 'Endpoint';
+  if (snap.kind === 'midpoint') return 'Midpoint';
+  if (snap.kind === 'edge') return 'On edge';
+  if (snap.kind === 'axis') return snap.axis === 'x' ? 'Horizontal' : 'Vertical';
+  return '';
+}
+
+/** The point `distance` from start toward aim. With no direction yet it goes right. */
+function alongAim(start: Point, aim: Point | null | undefined, distance: number): Point {
+  let dx = (aim?.x ?? start.x) - start.x;
+  let dy = (aim?.y ?? start.y) - start.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) {
+    dx = 1;
+    dy = 0;
+  } else {
+    dx /= len;
+    dy /= len;
+  }
+  return { x: start.x + dx * distance, y: start.y + dy * distance };
+}
 
 const PAINTS: Array<{ id: string; label: string; value: string }> = [
   { id: 'none', label: 'No fill', value: 'none' },
@@ -904,7 +942,8 @@ export default function FloorPlanWorkspace({
   const [guides, setGuides] = useState<AlignGuide[]>([]);
   const [railDraft, setRailDraft] = useState<RailDraft | null>(null);
   const [railLockGuide, setRailLockGuide] = useState<{ a: Point; b: Point } | null>(null);
-  const [curveStep, setCurveStep] = useState<CurveStep | null>(null);
+  const [arcDraft, setArcDraft] = useState<ArcDraft | null>(null);
+  const [lineSnap, setLineSnap] = useState<LineSnap | null>(null);
   const [wallDraft, setWallDraft] = useState<Point[] | null>(null);
   const [rubber, setRubber] = useState<{ kind: Tool; start: Point; current: Point } | null>(null);
   const [postDraft, setPostDraft] = useState({
@@ -1258,15 +1297,14 @@ export default function FloorPlanWorkspace({
 
   function chooseTool(next: Tool) {
     if (next === tool) return;
-    const keepRail = (tool === 'rail' || tool === 'curve') && (next === 'rail' || next === 'curve');
     setTool(next);
     if (next !== 'move') setCopyMode(false);
     setPlaceCopy(null);
-    if (!keepRail) {
-      setRailDraft(null);
-      setRailLockGuide(null);
-      railContinueRef.current = null;
-    }
+    setRailDraft(null);
+    setRailLockGuide(null);
+    railContinueRef.current = null;
+    setArcDraft(null);
+    setLineSnap(null);
     setWallDraft(null);
     setRubber(null);
     setGuides([]);
@@ -1280,7 +1318,7 @@ export default function FloorPlanWorkspace({
     setMeasurePoints([]);
     setMeasureLive(null);
     setContextMenu(null);
-    if (next !== 'rotate' && next !== 'rect' && next !== 'measure' && next !== 'line') setVcb('');
+    if (next !== 'rotate' && next !== 'rect' && next !== 'measure' && next !== 'line' && next !== 'curve') setVcb('');
     if (next === 'erase') setSelectedId(null);
     if (next === 'newel') {
       setSelectedId(null);
@@ -1290,12 +1328,6 @@ export default function FloorPlanWorkspace({
         material: 'wood',
         name: nextPostLabel(objectsRef.current),
       }));
-    }
-    if (next === 'curve') {
-      const last = keepRail ? railRef.current?.points?.[railRef.current.points.length - 1] : undefined;
-      setCurveStep(last ? { phase: 'around', start: last } : null);
-    } else {
-      setCurveStep(null);
     }
   }
 
@@ -1387,7 +1419,8 @@ export default function FloorPlanWorkspace({
     setRailDraft(null);
     setRailLockGuide(null);
     railContinueRef.current = null;
-    setCurveStep(null);
+    setArcDraft(null);
+    setLineSnap(null);
     setWallDraft(null);
     setRectStart(null);
     setRectPreview(null);
@@ -1538,6 +1571,17 @@ export default function FloorPlanWorkspace({
     });
   }
 
+  function lineSnapAt(pt: Point, from: Point | null): LineSnap {
+    if (shiftRef.current) return { x: pt.x, y: pt.y, kind: 'free' };
+    return snapLinePoint(pt, objectsRef.current, drawScale, {
+      from,
+      radius: planUnits(12),
+      axisRadius: planUnits(8),
+      gridPitch: blankMode ? gridPitch : 0,
+      gridRadius: planUnits(6),
+    });
+  }
+
   function nearestVertex(pt: Point, ids?: string[]) {
     const threshold = planUnits(16);
     const pool = ids?.length
@@ -1592,7 +1636,6 @@ export default function FloorPlanWorkspace({
     }
     setRailDraft(null);
     setRailLockGuide(null);
-    setCurveStep(null);
   }
 
   function finishWall(dropLast: boolean) {
@@ -1906,6 +1949,30 @@ export default function FloorPlanWorkspace({
     return false;
   }
 
+  function placeArc(start: Point, end: Point, bulge: number) {
+    const points = Math.abs(bulge) < 0.5
+      ? [start, end]
+      : arcPoints(start, arcMiddle(start, end, bulge), end, ARC_STEPS);
+    const arc: PlanObject = {
+      id: uid(),
+      type: 'wall',
+      name: points.length > 2 ? 'Arc' : 'Line',
+      points: points.map((point, index) => {
+        if (index === 0) return { x: start.x, y: start.y };
+        if (index === points.length - 1) return { x: end.x, y: end.y };
+        return { x: point.x, y: point.y };
+      }),
+      mountingEdges: [],
+    };
+    const next = [...objectsRef.current, arc];
+    mutate(next);
+    setSelectedId(arc.id);
+    setHighlight([arc.id]);
+    setArcDraft(null);
+    setVcb('');
+    growSheetToFit(next);
+  }
+
   function commitVcb() {
     const text = vcb.trim();
     if (!text) return;
@@ -1935,6 +2002,19 @@ export default function FloorPlanWorkspace({
       setVcb('');
       return;
     }
+    if (tool === 'curve' && arcDraft) {
+      const inches = parseDistanceToInches(text);
+      if (inches == null || !(inches > 0)) return;
+      const aim = cursor || arcDraft.start;
+      if (!arcDraft.end) {
+        setArcDraft({ start: arcDraft.start, end: alongAim(arcDraft.start, aim, inches * drawScale) });
+        setVcb('');
+        return;
+      }
+      const side = arcBulge(arcDraft.start, arcDraft.end, aim).bulge < 0 ? -1 : 1;
+      placeArc(arcDraft.start, arcDraft.end, side * inches * drawScale);
+      return;
+    }
     if (tool === 'line' || lineStart) {
       const inches = parseDistanceToInches(text);
       if (inches != null && inches > 0) {
@@ -1942,22 +2022,9 @@ export default function FloorPlanWorkspace({
           toast.error('Click a start point, aim the direction, then type the length');
           return;
         }
-        const aim = linePreview || cursor || { x: lineStart.x + drawScale, y: lineStart.y };
-        let dx = aim.x - lineStart.x;
-        let dy = aim.y - lineStart.y;
-        const len = Math.hypot(dx, dy);
-        if (len < 0.001) {
-          dx = 1;
-          dy = 0;
-        } else {
-          dx /= len;
-          dy /= len;
-        }
-        const end = {
-          x: lineStart.x + dx * inches * drawScale,
-          y: lineStart.y + dy * inches * drawScale,
-        };
-        placeLine(lineStart, draftSnap(end));
+        const end = alongAim(lineStart, linePreview || cursor, inches * drawScale);
+        const onCorner = snapLinePoint(end, objectsRef.current, drawScale, { radius: 0.5 });
+        placeLine(lineStart, { x: onCorner.x, y: onCorner.y });
         return;
       }
     }
@@ -2034,7 +2101,8 @@ export default function FloorPlanWorkspace({
       return;
     }
     if (tool === 'line') {
-      let at = draftSnap(pt);
+      const snap = lineSnapAt(pt, lineStart);
+      let at: Point = { x: snap.x, y: snap.y };
       if (!lineStart) {
         setLineStart(at);
         setLinePreview(at);
@@ -2044,10 +2112,27 @@ export default function FloorPlanWorkspace({
       } else {
         const origin = lineOriginRef.current;
         if (origin && lineChainRef.current.length >= 3) {
-          const reach = Math.max(snapThreshold(), drawScale * 0.75);
-          if (Math.hypot(at.x - origin.x, at.y - origin.y) <= reach) at = { ...at, x: origin.x, y: origin.y };
+          const reach = Math.max(planUnits(12), drawScale * 0.75);
+          if (Math.hypot(at.x - origin.x, at.y - origin.y) <= reach) at = { x: origin.x, y: origin.y };
         }
         placeLine(lineStart, at);
+      }
+      ignoreClick.current = true;
+      return;
+    }
+    if (tool === 'curve') {
+      const snap = lineSnapAt(pt, arcDraft && !arcDraft.end ? arcDraft.start : null);
+      const at = { x: snap.x, y: snap.y };
+      if (!arcDraft) {
+        setArcDraft({ start: at, end: null });
+        setVcb('');
+      } else if (!arcDraft.end) {
+        if (Math.hypot(at.x - arcDraft.start.x, at.y - arcDraft.start.y) >= 1) {
+          setArcDraft({ start: arcDraft.start, end: at });
+          setVcb('');
+        }
+      } else {
+        placeArc(arcDraft.start, arcDraft.end, arcBulge(arcDraft.start, arcDraft.end, at, planUnits(10)).bulge);
       }
       ignoreClick.current = true;
       return;
@@ -2314,6 +2399,15 @@ export default function FloorPlanWorkspace({
       ]);
       return;
     }
+    if ((tool === 'line' || tool === 'curve') && !drag) {
+      const from = tool === 'line' ? lineStart : (arcDraft && !arcDraft.end ? arcDraft.start : null);
+      const at = lineSnapAt(pt, from);
+      setCursor(at);
+      setLineSnap(at);
+      hideGuides();
+      if (tool === 'line' && lineStart) setLinePreview({ x: at.x, y: at.y });
+      return;
+    }
     if (tool === 'move' && copyModeRef.current) {
       const at = draftSnap(pt);
       setCursor(at);
@@ -2360,12 +2454,6 @@ export default function FloorPlanWorkspace({
     }
     if (drag?.kind === 'erase') {
       eraseAt(pt);
-      return;
-    }
-    if (tool === 'line' && lineStart) {
-      const at = draftSnap(pt);
-      setLinePreview(at);
-      setCursor(at);
       return;
     }
     if (rubber) {
@@ -2648,35 +2736,6 @@ export default function FloorPlanWorkspace({
         treadCount: 12,
         mountingEdges: [],
       }]);
-      return;
-    }
-    if (tool === 'curve' && event.detail === 1) {
-      if (!curveStep) {
-        const at = snapped(pt);
-        const start = { x: at.x, y: at.y, snap: at.snap };
-        if (!railRef.current) {
-          setRailDraft({ points: [start], segments: [], preview: start, dragging: false });
-        }
-        const last = railRef.current?.points?.[railRef.current.points.length - 1];
-        setCurveStep({ phase: 'around', start: last || start });
-        return;
-      }
-      if (curveStep.phase === 'around') {
-        setCurveStep({ phase: 'end', start: curveStep.start, around: pt });
-        return;
-      }
-      const end = snapped(pt);
-      const through = curveStep.around;
-      setRailDraft((draft) => {
-        const points = draft?.points?.length ? draft.points : [curveStep.start];
-        return {
-          points: [...points, { x: end.x, y: end.y, snap: end.snap }],
-          segments: [...(draft?.segments || []), { slope: 'level', curve: 'arc', through }],
-          preview: { x: end.x, y: end.y },
-          dragging: false,
-        };
-      });
-      setCurveStep({ phase: 'around', start: { x: end.x, y: end.y, snap: end.snap } });
       return;
     }
     if (tool === 'wall') {
@@ -2998,6 +3057,8 @@ export default function FloorPlanWorkspace({
         setLinePreview(null);
         lineOriginRef.current = null;
         lineChainRef.current = [];
+        setArcDraft(null);
+        setLineSnap(null);
         setMeasurePoints([]);
         setMeasureLive(null);
         setVcb('');
@@ -3152,8 +3213,6 @@ export default function FloorPlanWorkspace({
   const scheduleFont = BLANK_SHEET.scheduleFont;
 
   const eraseHoverId = tool === 'erase' && cursor ? hitTest(cursor)?.id || null : null;
-  const activeTool = DRAW_TOOLS.find((item) => item.id === tool);
-  const toolLabel = `${activeTool?.key ? `${activeTool.key}  ${activeTool.label}` : (activeTool?.label || 'Select')}${tool === 'move' && copyMode ? '  +' : ''}`;
   const measureInches = measurePoints.length
     ? Math.hypot(
       (measurePoints[1] || measureLive || measurePoints[0]).x - measurePoints[0].x,
@@ -3179,36 +3238,45 @@ export default function FloorPlanWorkspace({
     })()
     : null;
 
-  let measureReadout = toolLabel;
-  if (typedRectPair) {
-    measureReadout = `W ${formatMeasure(typedRectPair.w)}   D ${formatMeasure(typedRectPair.d)}`;
-  } else if (rectStart && rectPreview) {
-    const wIn = Math.abs(rectPreview.x - rectStart.x) / drawScale;
-    const dIn = Math.abs(rectPreview.y - rectStart.y) / drawScale;
-    measureReadout = `W ${formatMeasure(wIn)}   D ${formatMeasure(dIn)}`;
-  } else if (measureInches != null) {
-    measureReadout = `L ${formatMeasure(measureInches)}`;
-  } else if (placeCopy) {
-    const dx = (placeCopy.cursor.x - placeCopy.grab.x) / drawScale;
-    const dy = (placeCopy.cursor.y - placeCopy.grab.y) / drawScale;
-    measureReadout = `X ${formatMeasure(dx)}   Y ${formatMeasure(dy)}`;
-  } else if (selected?.type === 'rect') {
-    measureReadout = `W ${formatMeasure(Number(selected.wIn) || 0)}   D ${formatMeasure(Number(selected.dIn) || 0)}`;
-  } else if ((selected?.type === 'rail' || selected?.type === 'wall') && selected.points && selected.points.length >= 2) {
-    let len = 0;
-    for (let i = 1; i < selected.points.length; i += 1) {
-      len += Math.hypot(
-        selected.points[i].x - selected.points[i - 1].x,
-        selected.points[i].y - selected.points[i - 1].y,
-      );
+  const arcAim = cursor || arcDraft?.start;
+  const arcBulgeNow = tool === 'curve' && arcDraft?.end && arcAim
+    ? arcBulge(arcDraft.start, arcDraft.end, arcAim, planUnits(10)).bulge
+    : null;
+  let arcPreview: Point[] | null = null;
+  if (tool === 'curve' && arcDraft && arcAim) {
+    arcPreview = arcDraft.end && arcBulgeNow != null
+      ? arcPoints(arcDraft.start, arcMiddle(arcDraft.start, arcDraft.end, arcBulgeNow), arcDraft.end, ARC_STEPS)
+      : [arcDraft.start, arcAim];
+  }
+
+  /** Only shown while something is being drawn; the box takes the typed value. */
+  const inchText = (inches: number) => String(Math.round(inches * 16) / 16);
+  let measureLabel = '';
+  let measureHint = '';
+  if (tool === 'line' && lineStart) {
+    measureLabel = 'Length';
+    if (linePreview) {
+      measureHint = formatInches(Math.hypot(linePreview.x - lineStart.x, linePreview.y - lineStart.y) / drawScale);
     }
-    measureReadout = `L ${formatMeasure(len / drawScale)}`;
-  } else if (lineStart && linePreview) {
-    measureReadout = `L ${formatMeasure(Math.hypot(linePreview.x - lineStart.x, linePreview.y - lineStart.y) / drawScale)}`;
-  } else if (selected?.type === 'mountEdge' && selected.a && selected.b) {
-    measureReadout = `L ${formatMeasure(Math.hypot(selected.b.x - selected.a.x, selected.b.y - selected.a.y) / drawScale)}`;
-  } else if (cursor && blankMode) {
-    measureReadout = `X ${formatMeasure(cursor.x / drawScale)}   Y ${formatMeasure(cursor.y / drawScale)}`;
+  } else if (tool === 'curve' && arcDraft) {
+    measureLabel = arcDraft.end ? 'Bulge' : 'Length';
+    if (arcDraft.end && arcBulgeNow != null) measureHint = formatInches(Math.abs(arcBulgeNow) / drawScale);
+    else if (arcAim) {
+      measureHint = formatInches(Math.hypot(arcAim.x - arcDraft.start.x, arcAim.y - arcDraft.start.y) / drawScale);
+    }
+  } else if (tool === 'rect' && rectStart) {
+    measureLabel = 'Size';
+    if (rectPreview) {
+      measureHint = `${inchText(Math.abs(rectPreview.x - rectStart.x) / drawScale)}, ${inchText(Math.abs(rectPreview.y - rectStart.y) / drawScale)}`;
+    }
+  } else if (tool === 'measure' && measureInches != null) {
+    measureLabel = 'Length';
+    measureHint = formatInches(measureInches);
+  } else if (tool === 'rotate') {
+    measureLabel = 'Angle';
+  } else if (placeCopy) {
+    measureLabel = 'Distance';
+    measureHint = formatInches(Math.hypot(placeCopy.cursor.x - placeCopy.grab.x, placeCopy.cursor.y - placeCopy.grab.y) / drawScale);
   }
 
   const layout = (
@@ -3278,7 +3346,6 @@ export default function FloorPlanWorkspace({
                   Create group
                 </MenuItem>
               </Menu>
-              <ToolTray tool={tool} onPick={chooseTool} />
               <svg
                 ref={svgRef}
                 viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
@@ -3554,26 +3621,22 @@ export default function FloorPlanWorkspace({
                 })()}
                 {railDraft && !railDraft.rawStart && railDraft.points.length > 0 && (
                   <polyline
-                    points={railStroke(
-                      curveStep?.phase === 'end' ? railDraft.points : [...railDraft.points, railDraft.preview],
-                      railDraft.segments,
-                    ).map((point) => `${point.x},${point.y}`).join(' ')}
+                    points={railStroke([...railDraft.points, railDraft.preview], railDraft.segments)
+                      .map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
                     stroke={PLAN_INK}
                     strokeWidth={3}
                     strokeDasharray="6 4"
                   />
                 )}
-                {curveStep?.phase === 'around' && cursor && (
-                  <line x1={curveStep.start.x} y1={curveStep.start.y} x2={cursor.x} y2={cursor.y} stroke={PLAN_INK} strokeDasharray="4 3" strokeWidth={2} />
-                )}
-                {curveStep?.phase === 'end' && cursor && (
+                {arcPreview && (
                   <polyline
-                    points={arcPoints(curveStep.start, curveStep.around, cursor).map((point) => `${point.x},${point.y}`).join(' ')}
+                    points={arcPreview.map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
-                    stroke={PLAN_INK}
-                    strokeWidth={3}
+                    stroke={axisInk(arcDraft?.end ? undefined : lineSnap?.axis)}
+                    strokeWidth={1.5}
                     strokeDasharray="6 4"
+                    style={{ pointerEvents: 'none' }}
                   />
                 )}
                 {railDraft?.preview?.snap && !railDraft.rawStart && (
@@ -3685,10 +3748,49 @@ export default function FloorPlanWorkspace({
                     y1={lineStart.y}
                     x2={linePreview.x}
                     y2={linePreview.y}
-                    stroke={PLAN_INK}
+                    stroke={axisInk(lineSnap?.axis)}
                     strokeWidth={1.5}
                     strokeDasharray="6 4"
+                    style={{ pointerEvents: 'none' }}
                   />
+                )}
+                {(tool === 'line' || tool === 'curve') && lineSnap && (
+                  <g style={{ pointerEvents: 'none' }}>
+                    {lineSnap.align && (
+                      <line
+                        x1={lineSnap.align.x}
+                        y1={lineSnap.align.y}
+                        x2={lineSnap.x}
+                        y2={lineSnap.y}
+                        stroke="#7a8793"
+                        strokeWidth={planUnits(1)}
+                        strokeDasharray={`${planUnits(3)} ${planUnits(3)}`}
+                      />
+                    )}
+                    {SNAP_INK[lineSnap.kind] && (
+                      <circle
+                        cx={lineSnap.x}
+                        cy={lineSnap.y}
+                        r={planUnits(lineSnap.kind === 'grid' ? 3.5 : 4.5)}
+                        fill={SNAP_INK[lineSnap.kind]}
+                        stroke="#fff"
+                        strokeWidth={planUnits(1.2)}
+                      />
+                    )}
+                    {snapLabel(lineSnap) && (
+                      <text
+                        x={lineSnap.x + planUnits(10)}
+                        y={lineSnap.y - planUnits(10)}
+                        fontSize={planUnits(11)}
+                        fill="#162f47"
+                        stroke="#fff"
+                        strokeWidth={planUnits(3)}
+                        paintOrder="stroke"
+                      >
+                        {snapLabel(lineSnap)}
+                      </text>
+                    )}
+                  </g>
                 )}
                 {rubber && (
                   rubber.kind === 'mountEdge'
@@ -3878,8 +3980,6 @@ export default function FloorPlanWorkspace({
                 flexShrink: 0,
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'center',
-                flexWrap: 'wrap',
                 gap: 1.5,
                 px: 1.5,
                 py: 0.75,
@@ -3890,12 +3990,6 @@ export default function FloorPlanWorkspace({
                 minHeight: 44,
               }}
             >
-              <Typography
-                variant="body2"
-                sx={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums', minWidth: 160, textAlign: 'right' }}
-              >
-                {measureReadout}
-              </Typography>
               {blankMode && (
                 <Typography
                   variant="caption"
@@ -3906,57 +4000,39 @@ export default function FloorPlanWorkspace({
                   {`Paper ${Math.round(sheetScale * 100)}% · Shift ignores snap`}
                 </Typography>
               )}
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }} role="group" aria-label="Paint">
-                {PAINTS.map((swatch) => (
-                  <Box
-                    key={swatch.id}
-                    component="button"
-                    type="button"
-                    aria-label={swatch.label}
-                    title={swatch.label}
-                    onClick={() => applyPaint(swatch.value)}
-                    sx={{
-                      width: 18,
-                      height: 18,
-                      p: 0,
-                      borderRadius: '50%',
-                      cursor: 'pointer',
-                      bgcolor: swatch.value === 'none' ? '#fff' : swatch.value,
-                      backgroundImage: swatch.value === 'none'
-                        ? 'linear-gradient(135deg, transparent 46%, #c62828 46%, #c62828 54%, transparent 54%)'
-                        : undefined,
-                      boxShadow: paint === swatch.value ? '0 0 0 2px #106a9b' : 'inset 0 0 0 1px rgba(0,0,0,0.25)',
-                    }}
-                  />
-                ))}
+              <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1 }}>
+                {measureLabel && (
+                  <Typography variant="body2" color="text.secondary">{measureLabel}</Typography>
+                )}
+                <Box
+                  component="input"
+                  value={vcb}
+                  onChange={(event) => setVcb(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      commitVcb();
+                    }
+                  }}
+                  placeholder={measureHint}
+                  aria-label={measureLabel || 'Measurements'}
+                  sx={{
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    borderRadius: 0,
+                    outline: 0,
+                    bgcolor: 'background.default',
+                    font: 'inherit',
+                    fontSize: 14,
+                    fontVariantNumeric: 'tabular-nums',
+                    width: 140,
+                    px: 1,
+                    py: 0.5,
+                    textAlign: 'center',
+                    color: 'inherit',
+                  }}
+                />
               </Box>
-              <Box
-                component="input"
-                value={vcb}
-                onChange={(event) => setVcb(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    commitVcb();
-                  }
-                }}
-                placeholder={tool === 'line' ? '4"' : tool === 'rect' ? '42,10' : tool === 'rotate' ? '90' : tool === 'measure' ? 'length' : '*12'}
-                aria-label="Measurements"
-                sx={{
-                  border: '1px solid',
-                  borderColor: 'divider',
-                  borderRadius: 1,
-                  outline: 0,
-                  bgcolor: 'background.default',
-                  font: 'inherit',
-                  fontSize: 14,
-                  width: 140,
-                  px: 1,
-                  py: 0.5,
-                  textAlign: 'center',
-                  color: 'inherit',
-                }}
-              />
             </Box>
           </Box>
           <PlanTray
@@ -3980,6 +4056,9 @@ export default function FloorPlanWorkspace({
             onPaint={applyPaint}
             onChange={updateSelected}
             onPoint={updateSelectedPoint}
+            tool={tool}
+            onTool={chooseTool}
+            drawScale={drawScale}
           />
         </Box>
       )}
@@ -4529,20 +4608,6 @@ function PostObjectCard({
   );
 }
 
-const TOOL_TRAY_KEY = 'paarth-floor-tool-tray';
-
-function readToolTrayPos() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(TOOL_TRAY_KEY) || '');
-    if (Number.isFinite(raw?.x) && Number.isFinite(raw?.y)) {
-      return { x: Math.max(0, Number(raw.x)), y: Math.max(0, Number(raw.y)) };
-    }
-  } catch {
-    /* keep the default corner */
-  }
-  return { x: 8, y: 8 };
-}
-
 function entityLabel(obj: PlanObject) {
   if (obj.name) return obj.name;
   if (obj.type === 'rect') return 'Rectangle';
@@ -4574,143 +4639,64 @@ function ToolGlyph({ id }: { id: Tool }) {
   else if (id === 'measure') body = <path d="M5 19 L19 5 M8 16 L10 14 M11 13 L13 11 M14 10 L16 8" {...ink} />;
   else if (id === 'curve') body = <path d="M5 18 C 8 6, 16 6, 19 18" {...ink} />;
   else if (id === 'wall') body = <path d="M4 18 H20 M7 18 V8 H17 V18" {...ink} />;
-  else if (id === 'landing') body = <path d="M5 16 H19 V8 H5 Z M5 12 H19" {...ink} />;
-  else if (id === 'flight') body = <path d="M5 19 H10 V15 H14 V11 H19 V7" {...ink} />;
   else if (id === 'mountEdge') body = <path d="M5 16 H19" {...ink} />;
-  else if (id === 'calibrate') body = <path d="M6 18 L18 6 M8 8 H18 V18" {...ink} />;
   else if (id === 'fitting') body = <path d="M8 12 H16 M12 8 V16" {...ink} />;
   return <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">{body}</svg>;
 }
 
-function ToolTray({ tool, onPick }: { tool: Tool; onPick: (next: Tool) => void }) {
-  const trayRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState(readToolTrayPos);
-  const posRef = useRef(pos);
-  const drag = useRef<{ dx: number; dy: number } | null>(null);
-  posRef.current = pos;
-
-  useEffect(() => {
-    const parent = trayRef.current?.parentElement;
-    if (!parent) return;
-    const bounds = parent.getBoundingClientRect();
-    setPos((current) => ({
-      x: Math.max(0, Math.min(current.x, Math.max(0, bounds.width - 180))),
-      y: Math.max(0, Math.min(current.y, Math.max(0, bounds.height - 36))),
-    }));
-  }, []);
-
-  function moveTray(clientX: number, clientY: number) {
-    const parent = trayRef.current?.parentElement;
-    const pulling = drag.current;
-    if (!parent || !pulling) return;
-    const bounds = parent.getBoundingClientRect();
-    const width = trayRef.current?.offsetWidth || 180;
-    const height = trayRef.current?.offsetHeight || 36;
-    const next = {
-      x: Math.max(0, Math.min(clientX - bounds.left - pulling.dx, bounds.width - width)),
-      y: Math.max(0, Math.min(clientY - bounds.top - pulling.dy, bounds.height - height)),
-    };
-    posRef.current = next;
-    setPos(next);
-  }
-
+function ToolPalette({ tool, onPick }: { tool: Tool; onPick: (next: Tool) => void }) {
   return (
-    <Box
-      ref={trayRef}
-      sx={{
-        position: 'absolute',
-        left: pos.x,
-        top: pos.y,
-        zIndex: 4,
-        width: 236,
-        border: '1px solid',
-        borderColor: '#c5ced6',
-        borderRadius: 1,
-        bgcolor: 'rgba(255,255,255,0.96)',
-        boxShadow: '0 8px 22px rgba(22,47,71,0.16)',
-        overflow: 'hidden',
-      }}
-    >
-      <Box
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          const box = trayRef.current?.getBoundingClientRect();
-          if (!box) return;
-          drag.current = { dx: event.clientX - box.left, dy: event.clientY - box.top };
-          event.currentTarget.setPointerCapture(event.pointerId);
-        }}
-        onPointerMove={(event) => {
-          if (!drag.current) return;
-          moveTray(event.clientX, event.clientY);
-        }}
-        onPointerUp={() => {
-          if (!drag.current) return;
-          drag.current = null;
-          localStorage.setItem(TOOL_TRAY_KEY, JSON.stringify(posRef.current));
-        }}
-        sx={{
-          px: 1,
-          py: 0.4,
-          cursor: 'grab',
-          userSelect: 'none',
-          bgcolor: '#eceff1',
-          borderBottom: '1px solid',
-          borderColor: 'divider',
-          fontSize: 12,
-          fontWeight: 700,
-          color: '#162f47',
-        }}
-      >
-        Tools
-      </Box>
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 0.25, p: 0.5 }}>
-        {DRAW_TOOLS.map((item) => {
-          const active = item.id === tool;
-          return (
-            <Box
-              key={item.id}
-              component="button"
-              type="button"
-              aria-label={item.label}
-              title={item.key ? `${item.label} (${item.key})` : item.label}
-              onClick={() => onPick(item.id)}
-              sx={{
-                width: 34,
-                height: 32,
-                p: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                border: '1px solid',
-                borderColor: active ? SELECT_STROKE : 'transparent',
-                borderRadius: 0.75,
-                cursor: 'pointer',
-                color: active ? SELECT_STROKE : '#243140',
-                bgcolor: active ? 'rgba(16,106,155,0.12)' : 'transparent',
-                '&:hover': { bgcolor: active ? 'rgba(16,106,155,0.16)' : 'rgba(22,47,71,0.06)' },
-              }}
-            >
-              <ToolGlyph id={item.id} />
-            </Box>
-          );
-        })}
-      </Box>
+    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 0.25 }}>
+      {DRAW_TOOLS.map((item) => {
+        const active = item.id === tool;
+        return (
+          <Box
+            key={item.id}
+            component="button"
+            type="button"
+            aria-label={item.label}
+            aria-pressed={active}
+            title={item.key ? `${item.label} (${item.key})` : item.label}
+            onClick={() => onPick(item.id)}
+            sx={{
+              height: 32,
+              p: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: '1px solid',
+              borderColor: active ? 'primary.main' : 'transparent',
+              borderRadius: 0,
+              cursor: 'pointer',
+              color: active ? 'primary.main' : 'text.primary',
+              bgcolor: active ? 'action.selected' : 'transparent',
+              '&:hover': { bgcolor: 'action.hover' },
+            }}
+          >
+            <ToolGlyph id={item.id} />
+          </Box>
+        );
+      })}
     </Box>
   );
 }
 
 function TraySection({
   title,
+  aside,
   defaultOpen = true,
+  edge = 'bottom',
   children,
 }: {
   title: string;
+  aside?: ReactNode;
   defaultOpen?: boolean;
+  edge?: 'top' | 'bottom';
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <Box sx={{ borderBottom: '1px solid', borderColor: 'divider' }}>
+    <Box sx={{ [edge === 'top' ? 'borderTop' : 'borderBottom']: '1px solid', borderColor: 'divider' }}>
       <Box
         component="button"
         type="button"
@@ -4735,7 +4721,10 @@ function TraySection({
         }}
       >
         <Box component="span" sx={{ width: 12, color: 'text.secondary' }}>{open ? '▾' : '▸'}</Box>
-        {title}
+        <Box component="span" sx={{ flex: 1 }}>{title}</Box>
+        {aside != null && (
+          <Box component="span" sx={{ color: 'text.secondary', fontWeight: 400 }}>{aside}</Box>
+        )}
       </Box>
       {open && <Box sx={{ px: 1, py: 0.75 }}>{children}</Box>}
     </Box>
@@ -4753,6 +4742,9 @@ function PlanTray({
   onPaint,
   onChange,
   onPoint,
+  tool,
+  onTool,
+  drawScale,
 }: {
   objects: PlanObject[];
   selected: PlanObject | null;
@@ -4764,10 +4756,14 @@ function PlanTray({
   onPaint: (color: string) => void;
   onChange: (patch: Partial<PlanObject>) => void;
   onPoint: (index: number, patch: Record<string, unknown>) => void;
+  tool: Tool;
+  onTool: (next: Tool) => void;
+  drawScale: number;
 }) {
   const groups = objects.filter((obj) => obj.type === 'group');
   const hardware = objects.filter((obj) => obj.type === 'post' || obj.type === 'rail');
   const paintLabel = PAINTS.find((swatch) => swatch.value === paint)?.label || 'White';
+  const activeTool = DRAW_TOOLS.find((item) => item.id === tool);
   return (
     <Box
       sx={{
@@ -4790,12 +4786,12 @@ function PlanTray({
       <Box sx={{ overflow: 'auto', flex: 1, minHeight: 0 }}>
         <TraySection title="Entity Info">
           {selected ? (
-            <SelectedFields object={selected} plan={plan} onChange={onChange} onPoint={onPoint} />
+            <SelectedFields object={selected} plan={plan} scale={drawScale} onChange={onChange} onPoint={onPoint} />
           ) : (
             <Typography variant="body2" color="text.secondary">Nothing selected.</Typography>
           )}
         </TraySection>
-        <TraySection title="Entities">
+        <TraySection title="Entities" aside={objects.length || null} defaultOpen={false}>
           {objects.length === 0 && <Typography variant="caption" color="text.secondary">None</Typography>}
           {objects.map((obj) => (
             <Box
@@ -4815,15 +4811,15 @@ function PlanTray({
                 font: 'inherit',
                 fontSize: 13,
                 color: 'inherit',
-                bgcolor: selected?.id === obj.id ? 'rgba(16,106,155,0.14)' : 'transparent',
-                '&:hover': { bgcolor: selected?.id === obj.id ? 'rgba(16,106,155,0.18)' : 'rgba(22,47,71,0.05)' },
+                bgcolor: selected?.id === obj.id ? 'action.selected' : 'transparent',
+                '&:hover': { bgcolor: 'action.hover' },
               }}
             >
               {entityLabel(obj)}
             </Box>
           ))}
         </TraySection>
-        <TraySection title="Groups" defaultOpen={groups.length > 0}>
+        <TraySection title="Groups" aside={groups.length || null} defaultOpen={groups.length > 0}>
           {groups.length === 0 && (
             <Typography variant="caption" color="text.secondary">None</Typography>
           )}
@@ -4845,7 +4841,8 @@ function PlanTray({
                 font: 'inherit',
                 fontSize: 13,
                 color: 'inherit',
-                bgcolor: selected?.id === obj.id ? 'rgba(16,106,155,0.14)' : 'transparent',
+                bgcolor: selected?.id === obj.id ? 'action.selected' : 'transparent',
+                '&:hover': { bgcolor: 'action.hover' },
               }}
             >
               {`${entityLabel(obj)} · ${obj.children?.length || 0}`}
@@ -4891,6 +4888,13 @@ function PlanTray({
           </Box>
         </TraySection>
       </Box>
+      <TraySection
+        title="Tools"
+        edge="top"
+        aside={activeTool ? `${activeTool.label}${activeTool.key ? ` · ${activeTool.key}` : ''}` : null}
+      >
+        <ToolPalette tool={tool} onPick={onTool} />
+      </TraySection>
     </Box>
   );
 }
@@ -4911,6 +4915,8 @@ function HardwarePanel({
   embedded?: boolean;
 }) {
   const [openIds, setOpenIds] = useState<string[]>([]);
+  const [shopOpen, setShopOpen] = useState(false);
+  const shopCount = supplies.filter((line) => line.qty > 0).length;
   const ordered = [...posts].sort((a, b) => pieceSort(a) - pieceSort(b) || (a.name || '').localeCompare(b.name || ''));
   const newels = ordered.filter((obj) => obj.type === 'post');
   const rails = ordered.filter((obj) => obj.type === 'rail');
@@ -4970,27 +4976,55 @@ function HardwarePanel({
           </Box>
         ) : null
       ))}
-      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.25, mb: 0.25 }}>Shop</Typography>
-      {SHOP_SUPPLIES.map((item) => {
-        const qty = supplies.find((line) => line.key === item.key)?.qty || 0;
-        return (
-          <Box
-            key={item.key}
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 1,
-              py: 0.45,
-              borderTop: '1px solid',
-              borderColor: 'divider',
-            }}
-          >
-            <Typography variant="body2" sx={{ fontSize: 12, lineHeight: 1.3 }}>{item.label}</Typography>
-            <QtyField value={qty} onChange={(next) => onSupply(item.key, next)} />
-          </Box>
-        );
-      })}
+      <Box sx={{ mt: 1, borderTop: '1px solid', borderBottom: '1px solid', borderColor: 'divider' }}>
+        <Box
+          component="button"
+          type="button"
+          onClick={() => setShopOpen((current) => !current)}
+          aria-expanded={shopOpen}
+          sx={{
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 0.75,
+            px: 0.5,
+            py: 0.4,
+            border: 0,
+            borderRadius: 0,
+            bgcolor: 'transparent',
+            color: 'inherit',
+            cursor: 'pointer',
+            font: 'inherit',
+            textAlign: 'left',
+            '&:hover': { bgcolor: 'action.hover' },
+          }}
+        >
+          <Typography variant="body2" sx={{ width: 12, color: 'text.secondary', lineHeight: 1 }}>{shopOpen ? '▾' : '▸'}</Typography>
+          <Typography variant="body2" sx={{ flex: 1 }}>Shop</Typography>
+          {shopCount > 0 && <Typography variant="caption" color="text.secondary">{shopCount}</Typography>}
+        </Box>
+        {shopOpen && SHOP_SUPPLIES.map((item) => {
+          const qty = supplies.find((line) => line.key === item.key)?.qty || 0;
+          return (
+            <Box
+              key={item.key}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1,
+                py: 0.45,
+                pl: 2.75,
+                borderTop: '1px solid',
+                borderColor: 'divider',
+              }}
+            >
+              <Typography variant="body2" sx={{ fontSize: 12, lineHeight: 1.3 }}>{item.label}</Typography>
+              <QtyField value={qty} onChange={(next) => onSupply(item.key, next)} />
+            </Box>
+          );
+        })}
+      </Box>
     </Box>
   );
 }
@@ -5118,14 +5152,28 @@ function QtyField({
 function SelectedFields({
   object,
   plan,
+  scale,
   onChange,
   onPoint,
 }: {
   object: PlanObject;
   plan: PlanRecord;
+  scale: number;
   onChange: (patch: Partial<PlanObject>) => void;
   onPoint: (index: number, patch: Record<string, unknown>) => void;
 }) {
+  if (object.type === 'wall' && (object.name === 'Line' || object.name === 'Arc')) {
+    const points = object.points || [];
+    let length = 0;
+    for (let index = 1; index < points.length; index += 1) {
+      length += Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y);
+    }
+    return (
+      <Typography variant="body2">
+        {`${object.name} · ${scale > 0 ? formatInches(length / scale) : formatInches(null)}`}
+      </Typography>
+    );
+  }
   if (object.type === 'rect' || object.type === 'shape' || object.type === 'group') {
     return (
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>

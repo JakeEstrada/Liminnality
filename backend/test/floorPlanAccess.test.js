@@ -177,6 +177,42 @@ test('saving a floor plan leaves the job and its paperwork switches alone', asyn
   assert.equal(body.plans[0].objects[0].kind, 'newel');
 });
 
+test('drawn lines, arcs, closed shapes, and paint survive a save', async () => {
+  const job = await insertJob(tenantA);
+  const created = await fetch(`${baseUrl}/jobs/${job._id}/floor-plans`, {
+    method: 'POST',
+    headers: headers(tenantA),
+    body: JSON.stringify({ name: 'Main stair' }),
+  });
+  const { plan } = await created.json();
+  const saved = await fetch(`${baseUrl}/jobs/${job._id}/floor-plans/${plan.id}`, {
+    method: 'PATCH',
+    headers: headers(tenantA),
+    body: JSON.stringify({
+      objects: [
+        { id: 'line-1', type: 'wall', name: 'Line', points: [{ x: 0, y: 0 }, { x: 30, y: 0 }], mountingEdges: [] },
+        { id: 'arc-1', type: 'wall', name: 'Arc', points: [{ x: 0, y: 0 }, { x: 15, y: 10 }, { x: 30, y: 0 }], mountingEdges: [] },
+        { id: 'shape-1', type: 'shape', name: 'Shape', fill: '#C62828', points: [{ x: 0, y: 0 }, { x: 30, y: 5 }, { x: 25, y: 40 }, { x: 0, y: 30 }] },
+        { id: 'rect-1', type: 'rect', x: 0, y: 0, wIn: 12, dIn: 10, fill: 'none' },
+        { id: 'rect-2', type: 'rect', x: 0, y: 0, wIn: 12, dIn: 10, fill: 'url(javascript:alert(1))' },
+      ],
+    }),
+  });
+  assert.equal(saved.status, 200);
+
+  const reloaded = await fetch(`${baseUrl}/jobs/${job._id}/floor-plans`, { headers: headers(tenantA) });
+  const objects = (await reloaded.json()).plans[0].objects;
+  const byId = Object.fromEntries(objects.map((obj) => [obj.id, obj]));
+  assert.equal(byId['line-1'].name, 'Line');
+  assert.equal(byId['arc-1'].name, 'Arc');
+  assert.equal(byId['arc-1'].points.length, 3);
+  assert.equal(byId['shape-1'].type, 'shape');
+  assert.equal(byId['shape-1'].fill, '#c62828');
+  assert.equal(byId['shape-1'].points.length, 4);
+  assert.equal(byId['rect-1'].fill, 'none');
+  assert.equal(byId['rect-2'].fill, undefined);
+});
+
 test('an older job with no plans still opens', async () => {
   const job = await insertJob(tenantA, { title: 'Older job' });
   const listed = await fetch(`${baseUrl}/jobs/${job._id}/floor-plans`, { headers: headers(tenantA) });

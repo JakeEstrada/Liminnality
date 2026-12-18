@@ -10,7 +10,7 @@ const { isS3Configured } = require('../config/s3');
 const { getTenantContext } = require('../middleware/tenantContext');
 const { buildHardwareSheet } = require('../../../shared/floorPlanEngine.cjs');
 
-const OBJECT_TYPES = new Set(['wall', 'landing', 'flight', 'mountEdge', 'post', 'rail', 'fitting', 'rect', 'group']);
+const OBJECT_TYPES = new Set(['wall', 'landing', 'flight', 'mountEdge', 'post', 'rail', 'fitting', 'rect', 'shape', 'group']);
 const BACKGROUND_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf']);
 
 function canEditRules(user) {
@@ -68,6 +68,13 @@ function sanitizeSnap(snap) {
     fittingKey: String(snap.fittingKey || '').slice(0, 80),
     fittingKind: String(snap.fittingKind || '').slice(0, 80),
   };
+}
+
+/** Paint on a closed shape: a hex color, or 'none' for an outline. Anything else is left off. */
+function withFill(target, raw) {
+  const text = String(raw ?? '').trim().toLowerCase();
+  if (text === 'none' || /^#[0-9a-f]{3,8}$/.test(text)) target.fill = text;
+  return target;
 }
 
 function hardwareLines(raw) {
@@ -142,7 +149,15 @@ function sanitizeObject(raw) {
       .map((entry) => Number(entry))
       .filter((entry) => Number.isInteger(entry) && entry >= 0 && entry < 200)
       .slice(0, 200);
-    return { ...base, points, mountingEdges };
+    const out = { ...base, points, mountingEdges };
+    const name = String(raw.name || '').trim().slice(0, 40);
+    if (name) out.name = name;
+    return raw.type === 'landing' ? withFill(out, raw.fill) : out;
+  }
+  if (raw.type === 'shape') {
+    const points = (Array.isArray(raw.points) ? raw.points : []).slice(0, 200).map(point).filter(Boolean);
+    if (points.length < 3) return null;
+    return withFill({ ...base, name: String(raw.name || 'Shape').slice(0, 40), points }, raw.fill);
   }
   if (raw.type === 'flight') {
     const mountingEdges = (Array.isArray(raw.mountingEdges) ? raw.mountingEdges : [])
@@ -169,7 +184,7 @@ function sanitizeObject(raw) {
     const wIn = finite(raw.wIn);
     const dIn = finite(raw.dIn);
     if (!(wIn > 0) || !(dIn > 0)) return null;
-    return {
+    return withFill({
       ...base,
       x: finite(raw.x) || 0,
       y: finite(raw.y) || 0,
@@ -177,7 +192,7 @@ function sanitizeObject(raw) {
       dIn: Math.min(2400, dIn),
       rotation: finite(raw.rotation) || 0,
       name: String(raw.name || '').slice(0, 40),
-    };
+    }, raw.fill);
   }
   if (raw.type === 'group') {
     const children = sanitizeObjects(raw.children).filter((entry) => entry.type === 'rect' || entry.type === 'group');

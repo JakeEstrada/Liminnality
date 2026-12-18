@@ -85,6 +85,13 @@ export function isDraftingShape(obj: PlanObject | null | undefined) {
   return Boolean(obj && (obj.type === 'rect' || obj.type === 'group'));
 }
 
+/** An arc is stored as a sampled line so move, rotate, and erase treat it like any other line. */
+export const ARC_STEPS = 24;
+
+export function isArc(obj: PlanObject | null | undefined) {
+  return Boolean(obj && obj.type === 'wall' && obj.name === 'Arc' && (obj.points?.length || 0) > 2);
+}
+
 export function rectCorners(obj: PlanObject, scale: number): Point[] {
   const w = (Number(obj.wIn) || 0) * scale;
   const h = (Number(obj.dIn) || 0) * scale;
@@ -135,6 +142,11 @@ export function objectVertices(obj: PlanObject, scale: number): Point[] {
   }
   if (obj.type === 'post' || obj.type === 'fitting') {
     return [{ x: obj.x || 0, y: obj.y || 0 }];
+  }
+  if (isArc(obj)) {
+    const points = obj.points!;
+    return [points[0], points[points.length - 1], points[Math.floor(points.length / 2)]]
+      .map((point) => ({ x: point.x, y: point.y }));
   }
   if (obj.points?.length) {
     const ends = obj.points.map((point) => ({ x: point.x, y: point.y }));
@@ -226,6 +238,196 @@ export function snapDraftPoint(
   }
   if (best) return { ...best.point, kind: best.kind };
   return { ...pt, kind: 'free' as const };
+}
+
+export type Edge = { a: Point; b: Point };
+
+export function objectEdges(obj: PlanObject, scale: number): Edge[] {
+  const chain = (points: Point[], closed: boolean) => {
+    const edges: Edge[] = [];
+    const count = closed ? points.length : points.length - 1;
+    for (let index = 0; index < count; index += 1) {
+      const a = points[index];
+      const b = points[(index + 1) % points.length];
+      edges.push({ a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } });
+    }
+    return edges;
+  };
+  if (obj.type === 'rect') return chain(rectCorners(obj, scale), true);
+  if (obj.type === 'group') return (obj.children || []).flatMap((child) => objectEdges(child, scale));
+  if ((obj.type === 'shape' || obj.type === 'landing') && obj.points && obj.points.length > 2) {
+    return chain(obj.points, true);
+  }
+  if (obj.type === 'wall' && obj.points && obj.points.length > 1) return chain(obj.points, false);
+  if (obj.type === 'mountEdge' && obj.a && obj.b) {
+    return [{ a: { x: obj.a.x, y: obj.a.y }, b: { x: obj.b.x, y: obj.b.y } }];
+  }
+  return [];
+}
+
+function lineCorners(obj: PlanObject, scale: number): Point[] {
+  if (obj.type === 'rect') return rectCorners(obj, scale);
+  if (obj.type === 'group') return (obj.children || []).flatMap((child) => lineCorners(child, scale));
+  if (isArc(obj)) {
+    const points = obj.points!;
+    return [points[0], points[points.length - 1]].map((point) => ({ x: point.x, y: point.y }));
+  }
+  if (obj.points?.length) return obj.points.map((point) => ({ x: point.x, y: point.y }));
+  if (obj.a && obj.b) return [{ x: obj.a.x, y: obj.a.y }, { x: obj.b.x, y: obj.b.y }];
+  if (obj.type === 'post' || obj.type === 'fitting') return [{ x: obj.x || 0, y: obj.y || 0 }];
+  return [];
+}
+
+function lineMidpoints(obj: PlanObject, scale: number): Point[] {
+  if (isArc(obj)) {
+    const middle = obj.points![Math.floor(obj.points!.length / 2)];
+    return [{ x: middle.x, y: middle.y }];
+  }
+  const mids = objectEdges(obj, scale).map(({ a, b }) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }));
+  if (obj.type === 'rect') {
+    const corners = rectCorners(obj, scale);
+    mids.push({ x: (corners[0].x + corners[2].x) / 2, y: (corners[0].y + corners[2].y) / 2 });
+  }
+  return mids;
+}
+
+function projectToSegment(pt: Point, a: Point, b: Point) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2)) : 0;
+  const x = a.x + dx * t;
+  const y = a.y + dy * t;
+  return { x, y, d: Math.hypot(pt.x - x, pt.y - y) };
+}
+
+/** Where the horizontal ('x') or vertical ('y') line through `from` crosses an edge, as the coordinate along that axis. */
+function axisCrossing(from: Point, axis: 'x' | 'y', a: Point, b: Point) {
+  const across = axis === 'x' ? b.y - a.y : b.x - a.x;
+  if (Math.abs(across) < 1e-9) return null;
+  const t = axis === 'x' ? (from.y - a.y) / across : (from.x - a.x) / across;
+  if (t < -1e-6 || t > 1 + 1e-6) return null;
+  return axis === 'x' ? a.x + (b.x - a.x) * t : a.y + (b.y - a.y) * t;
+}
+
+export type LineSnapKind = 'vertex' | 'midpoint' | 'edge' | 'axis' | 'grid' | 'free';
+export type LineSnap = Point & { kind: LineSnapKind; axis?: 'x' | 'y'; align?: Point };
+
+const AXIS_SLOPE = Math.tan((3 * Math.PI) / 180);
+
+/**
+ * Snap for the line and arc tools. Endpoints, then midpoints. With a start point,
+ * a pointer near horizontal or vertical locks to that axis and can stop where it
+ * crosses an edge or lines up with a corner. Without a lock, the pointer can sit
+ * on an edge. A grid dot only wins inside its own small radius, so lines between
+ * dots stay where they are drawn.
+ */
+export function snapLinePoint(
+  pt: Point,
+  objects: PlanObject[],
+  scale: number,
+  options: {
+    radius: number;
+    from?: Point | null;
+    axisRadius?: number;
+    gridPitch?: number;
+    gridRadius?: number;
+    ignoreIds?: Iterable<string>;
+  },
+): LineSnap {
+  const radius = options.radius;
+  const skip = new Set(options.ignoreIds || []);
+  const pool = objects.filter((obj) => !skip.has(obj.id));
+  const corners = pool.flatMap((obj) => lineCorners(obj, scale));
+  const corner = nearestPoint(pt, corners, radius);
+  if (corner) return { ...corner.point, kind: 'vertex' };
+  const mid = nearestPoint(pt, pool.flatMap((obj) => lineMidpoints(obj, scale)), radius);
+  if (mid) return { ...mid.point, kind: 'midpoint' };
+
+  const edges = pool.flatMap((obj) => objectEdges(obj, scale));
+  const pitch = options.gridPitch || 0;
+  const gridRadius = options.gridRadius || 0;
+  const from = options.from;
+  if (from) {
+    const dx = pt.x - from.x;
+    const dy = pt.y - from.y;
+    const tolerance = Math.max(options.axisRadius ?? radius, Math.hypot(dx, dy) * AXIS_SLOPE);
+    let axis: 'x' | 'y' | null = null;
+    if (Math.abs(dy) <= tolerance && Math.abs(dy) <= Math.abs(dx)) axis = 'x';
+    else if (Math.abs(dx) <= tolerance) axis = 'y';
+    if (axis) {
+      const lock = axis;
+      const along = lock === 'x' ? pt.x : pt.y;
+      const place = (value: number) => (lock === 'x' ? { x: value, y: from.y } : { x: from.x, y: value });
+      let crossing: number | null = null;
+      let crossingGap = Infinity;
+      for (const { a, b } of edges) {
+        const value = axisCrossing(from, lock, a, b);
+        if (value == null) continue;
+        const gap = Math.abs(value - along);
+        if (gap <= radius && gap < crossingGap) {
+          crossing = value;
+          crossingGap = gap;
+        }
+      }
+      if (crossing != null) return { ...place(crossing), kind: 'edge', axis: lock };
+      let align: Point | null = null;
+      let alignGap = Infinity;
+      for (const point of corners) {
+        const gap = Math.abs((lock === 'x' ? point.x : point.y) - along);
+        if (gap <= radius && gap < alignGap) {
+          align = point;
+          alignGap = gap;
+        }
+      }
+      if (align) {
+        return { ...place(lock === 'x' ? align.x : align.y), kind: 'axis', axis: lock, align: { x: align.x, y: align.y } };
+      }
+      if (pitch > 0 && gridRadius > 0) {
+        const value = Math.round(along / pitch) * pitch;
+        if (Math.abs(value - along) <= gridRadius) return { ...place(value), kind: 'axis', axis: lock };
+      }
+      return { ...place(along), kind: 'axis', axis: lock };
+    }
+  }
+
+  let onEdge: { x: number; y: number; d: number } | null = null;
+  for (const { a, b } of edges) {
+    const hit = projectToSegment(pt, a, b);
+    if (hit.d <= radius && (!onEdge || hit.d < onEdge.d)) onEdge = hit;
+  }
+  if (onEdge) return { x: onEdge.x, y: onEdge.y, kind: 'edge' };
+  if (pitch > 0 && gridRadius > 0) {
+    const dot = snapToGrid(pt, pitch);
+    if (Math.hypot(dot.x - pt.x, dot.y - pt.y) <= gridRadius) return { ...dot, kind: 'grid' };
+  }
+  return { x: pt.x, y: pt.y, kind: 'free' };
+}
+
+/** Middle of a two-point arc whose bulge is `bulge` units off the chord, along the chord normal (-dy, dx). */
+export function arcMiddle(start: Point, end: Point, bulge: number): Point {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const chord = Math.hypot(dx, dy);
+  const mx = (start.x + end.x) / 2;
+  const my = (start.y + end.y) / 2;
+  if (!(chord > 0)) return { x: mx, y: my };
+  return { x: mx - (dy / chord) * bulge, y: my + (dx / chord) * bulge };
+}
+
+/** Bulge follows the pointer across the chord, and locks to a half circle when the pointer is close to one. */
+export function arcBulge(start: Point, end: Point, cursor: Point, halfSnap = 0) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const chord = Math.hypot(dx, dy);
+  if (!(chord > 0)) return { bulge: 0, half: false };
+  const mx = (start.x + end.x) / 2;
+  const my = (start.y + end.y) / 2;
+  const bulge = (cursor.x - mx) * (-dy / chord) + (cursor.y - my) * (dx / chord);
+  if (halfSnap > 0 && Math.abs(Math.abs(bulge) - chord / 2) <= halfSnap) {
+    return { bulge: (bulge < 0 ? -1 : 1) * (chord / 2), half: true };
+  }
+  return { bulge, half: false };
 }
 
 export function blankGridPitch(unitsPerInch = blankUnitsPerInch(), spacingIn = BLANK_SHEET.spacingIn) {
@@ -626,7 +828,8 @@ function polygonArea(points: Point[]) {
 export function closeLineQuad(objects: PlanObject[], newId: string, eps = 1.5) {
   const lines = objects.filter((obj) => (
     obj.type === 'wall'
-    && obj.name === 'Line'
+    && (obj.name === 'Line' || !obj.name)
+    && !obj.mountingEdges?.length
     && obj.points
     && obj.points.length === 2
   ));
