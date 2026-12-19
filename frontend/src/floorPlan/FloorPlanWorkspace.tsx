@@ -68,6 +68,11 @@ import {
   NEWEL_SIDE_IN,
   newelHalf,
   postHardwareLines,
+  railHardwareLines,
+  railKindFromGeometry,
+  railKindPatch,
+  railStyle,
+  type RailKind,
   objectVertices,
   parseArrayCount,
   parseDegrees,
@@ -343,6 +348,30 @@ function withPieceNames(objects: PlanObject[]) {
 function sameHardware(current: Array<{ code: string; qty: number }> | undefined, next: Array<{ code: string; qty: number }>) {
   const lines = current || [];
   return lines.length === next.length && next.every((line, index) => lines[index]?.code === line.code && lines[index]?.qty === line.qty);
+}
+
+/** Post-to-post rails keep a rake or balcony kit from the slope or the saved profile. */
+function withRailKits(objects: PlanObject[]): PlanObject[] {
+  let changed = false;
+  const next = objects.map((obj) => {
+    if (obj.type !== 'rail') return obj;
+    const kind = railStyle(obj);
+    if (!kind) return obj;
+    const patch = railKindPatch(kind, obj);
+    const hardware = patch.hardware || [];
+    const segments = patch.segments || obj.segments;
+    const profile = String(patch.profile || '');
+    const sameSegments = (obj.segments || []).length === (segments || []).length
+      && (segments || []).every((segment, index) => (obj.segments || [])[index]?.slope === segment.slope);
+    if (obj.profile === profile && sameHardware(obj.hardware, hardware) && sameSegments) return obj;
+    changed = true;
+    return { ...obj, ...patch };
+  });
+  return changed ? next : objects;
+}
+
+function withPieceKits(objects: PlanObject[], plan: PlanRecord): PlanObject[] {
+  return withRailKits(withPostKits(objects, plan));
 }
 
 /** Posts take their hardware from the mount. An unset mount keeps a side mount the drawing already resolved. */
@@ -1108,7 +1137,7 @@ export default function FloorPlanWorkspace({
         setRules(ruleRes.data.rules || []);
         const first = nextPlans.find((plan) => plan.id === requestedPlanId) || nextPlans[0];
         if (first) {
-          const named = withPostKits(withPieceNames(first.objects || []), first);
+          const named = withPieceKits(withPieceNames(first.objects || []), first);
           setActiveId(first.id);
           setObjects(named);
           setSheetObjects(named);
@@ -1455,7 +1484,7 @@ export default function FloorPlanWorkspace({
         toast.error(error?.response?.data?.error || 'Could not save the floor plan');
       }
     }
-    const named = withPostKits(withPieceNames(plan.objects || []), plan);
+    const named = withPieceKits(withPieceNames(plan.objects || []), plan);
     setActiveId(plan.id);
     setObjects(named);
     setSheetObjects(named);
@@ -1682,14 +1711,25 @@ export default function FloorPlanWorkspace({
       segments = segments.slice(0, -1);
     }
     if (points.length >= 2) {
+      const ends = [points[0], points[points.length - 1]];
+      const postToPost = ends.every((point) => point.snap?.kind === 'post' && point.snap.targetId)
+        && ends[0].snap?.targetId !== ends[1].snap?.targetId;
+      const kind: RailKind | null = postToPost
+        ? (segments.some((segment) => segment.slope === 'sloped')
+          ? 'rake'
+          : railKindFromGeometry(points[0], points[points.length - 1]))
+        : null;
+      const kit = kind ? railKindPatch(kind, { id: 'draft', type: 'rail', points, segments } as PlanObject) : null;
       mutate([
         ...objectsRef.current,
         {
           id: uid(),
           type: 'rail',
-          profile: profileRef.current,
+          name: nextRailLabel(objectsRef.current),
+          profile: kit?.profile || profileRef.current,
           points,
-          segments: segments.slice(0, points.length - 1),
+          segments: (kit?.segments || segments).slice(0, points.length - 1),
+          ...(kit?.hardware ? { hardware: kit.hardware } : {}),
         } as PlanObject,
       ]);
     }
@@ -1952,8 +1992,38 @@ export default function FloorPlanWorkspace({
     growSheetToFit(list);
   }
 
+  function placePostRail(start: Point, end: Point) {
+    const first = nearestPost(start);
+    const second = nearestPost(end);
+    if (!first || !second || first.post.id === second.post.id) return false;
+    const from = { x: first.post.x || 0, y: first.post.y || 0 };
+    const to = { x: second.post.x || 0, y: second.post.y || 0 };
+    if (Math.hypot(to.x - from.x, to.y - from.y) < 1) return false;
+    const { start: a, end: b } = railBetween(from, to);
+    const kind: RailKind = railKindFromGeometry(from, to);
+    const rail = {
+      id: uid(),
+      type: 'rail',
+      name: nextRailLabel(objectsRef.current),
+      points: [a, b],
+      ...railKindPatch(kind),
+    } as PlanObject;
+    const next = [...objectsRef.current, rail];
+    mutate(next);
+    setSelectedId(rail.id);
+    setHighlight([rail.id]);
+    setLineStart(null);
+    setLinePreview(null);
+    lineOriginRef.current = null;
+    lineChainRef.current = [];
+    setVcb('');
+    growSheetToFit(next);
+    return true;
+  }
+
   function placeLine(start: Point, end: Point) {
     if (Math.hypot(end.x - start.x, end.y - start.y) < 1) return false;
+    if (placePostRail(start, end)) return true;
     const line: PlanObject = {
       id: uid(),
       type: 'wall',
@@ -1962,7 +2032,12 @@ export default function FloorPlanWorkspace({
       mountingEdges: [],
     };
     const split = applyLineSplits([...objectsRef.current, line], start, end, drawScale, uid);
-    const closed = closeLineQuad(split.objects, line.id, Math.max(2, drawScale * 0.45));
+    const closed = closeLineQuad(
+      split.objects,
+      line.id,
+      Math.max(2, drawScale * 0.45),
+      [...lineChainRef.current, line.id],
+    );
     const fill = paint === 'none' ? 'none' : (paint || '#ffffff');
     if (closed) {
       const rect = quadToRect(closed.points, drawScale);
@@ -3019,6 +3094,14 @@ export default function FloorPlanWorkspace({
     )));
   }
 
+  function setRailKind(id: string, kind: RailKind) {
+    mutate(objectsRef.current.map((obj) => (
+      obj.id === id && obj.type === 'rail'
+        ? { ...obj, ...railKindPatch(kind, obj) }
+        : obj
+    )));
+  }
+
   function updatePost(id: string, patch: Partial<PlanObject>) {
     mutate(objectsRef.current.map((obj) => (obj.id === id ? { ...obj, ...patch } : obj)));
   }
@@ -3912,18 +3995,29 @@ export default function FloorPlanWorkspace({
                     )}
                   </g>
                 )}
-                {lineStart && linePreview && (
-                  <line
-                    x1={lineStart.x}
-                    y1={lineStart.y}
-                    x2={linePreview.x}
-                    y2={linePreview.y}
-                    stroke={snapInk(lineSnap)}
-                    strokeWidth={1.5}
-                    strokeDasharray="6 4"
-                    style={{ pointerEvents: 'none' }}
-                  />
-                )}
+                {lineStart && linePreview && (() => {
+                  const fromPost = nearestPost(lineStart);
+                  const toPost = nearestPost(linePreview);
+                  const asRail = Boolean(fromPost && toPost && fromPost.post.id !== toPost.post.id);
+                  const thickness = asRail
+                    ? railThickness([
+                      { targetId: fromPost!.post.id },
+                      { targetId: toPost!.post.id },
+                    ])
+                    : 1.5;
+                  return (
+                    <line
+                      x1={lineStart.x}
+                      y1={lineStart.y}
+                      x2={linePreview.x}
+                      y2={linePreview.y}
+                      stroke={snapInk(lineSnap)}
+                      strokeWidth={thickness}
+                      strokeDasharray={asRail ? undefined : '6 4'}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                  );
+                })()}
                 {(tool === 'line' || tool === 'curve') && lineSnap && (
                   <g style={{ pointerEvents: 'none' }}>
                     {lineSnap.align && (
@@ -4167,7 +4261,7 @@ export default function FloorPlanWorkspace({
                   variant="caption"
                   color="text.secondary"
                   sx={{ whiteSpace: 'nowrap' }}
-                  title="Ctrl+scroll, or Ctrl + and Ctrl −, resizes the drawing on the paper, including the newels. Shift-click adds to the selection, then M and Ctrl copy everything selected. While drawing a line, Shift or the arrow keys lock the inference. Right arrow is the red axis, left arrow is the green axis, down arrow locks parallel or perpendicular."
+                  title="Ctrl+scroll, or Ctrl + and Ctrl −, resizes the drawing on the paper, including the newels. Closing a line loop fills a wall shape, including an L. A line between two newels becomes a rail. Shift-click adds to the selection, then M and Ctrl copy everything selected. While drawing a line, Shift or the arrow keys lock the inference. Right arrow is the red axis, left arrow is the green axis, down arrow locks parallel or perpendicular."
                 >
                   {`Paper ${Math.round(sheetScale * 100)}% · Shift ignores snap`}
                 </Typography>
@@ -4228,6 +4322,7 @@ export default function FloorPlanWorkspace({
             onPaint={applyPaint}
             onChange={updateSelected}
             onMount={setPostMount}
+            onRailKind={setRailKind}
             tool={tool}
             onTool={chooseTool}
             drawScale={drawScale}
@@ -4570,7 +4665,12 @@ function hardwareTotals(objects: PlanObject[]) {
   const qty = new Map<string, number>();
   objects.forEach((obj) => {
     if (obj.type !== 'post' && obj.type !== 'rail') return;
-    const lines = obj.type === 'post' ? postHardwareLines(obj.mountMode === 'side' ? 'side' : 'top') : (obj.hardware || []);
+    const lines = obj.type === 'post'
+      ? postHardwareLines(obj.mountMode === 'side' ? 'side' : 'top')
+      : (() => {
+        const kind = railStyle(obj);
+        return kind ? railHardwareLines(kind) : (obj.hardware || []);
+      })();
     lines.forEach((line) => {
       if (!line.code || !(line.qty > 0)) return;
       qty.set(line.code, (qty.get(line.code) || 0) + line.qty);
@@ -4639,18 +4739,6 @@ function PostFields({
   autoFocus?: boolean;
   onChange: (patch: Partial<PlanObject>) => void;
 }) {
-  const [postId, setPostId] = useState(post.id);
-  const [rows, setRows] = useState<Array<{ code: string; qty: number }>>(() => (
-    post.hardware?.length ? post.hardware.map((line) => ({ code: line.code, qty: line.qty })) : []
-  ));
-  if (post.id !== postId) {
-    setPostId(post.id);
-    setRows(post.hardware?.length ? post.hardware.map((line) => ({ code: line.code, qty: line.qty })) : []);
-  }
-  function commit(next: Array<{ code: string; qty: number }>) {
-    setRows(next);
-    onChange({ hardware: next.filter((line) => line.code && line.qty > 0) });
-  }
   return (
     <Box sx={{ mb: 2.5 }}>
       <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>{post.name || (post.type === 'rail' ? 'Rail' : 'Newel')}</Typography>
@@ -4679,52 +4767,17 @@ function PostFields({
           </Box>
         </Box>
       ) : (
-        <>
-      <Typography variant="subtitle2" sx={{ mt: 1.5, mb: 1 }}>Hardware</Typography>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, mb: 1.5 }}>
-        {HARDWARE_GROUPS.map((group) => {
-          const qty = groupQuantity(rows, group.codes);
-          return (
-            <Box key={group.label} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <QtyField value={qty} onChange={(next) => commit(applyGroupQty(rows, group.codes, next))} />
-              <BracedCodes codes={group.codes} />
-            </Box>
-          );
-        })}
-      </Box>
-      <Box sx={{ border: '1px solid #111' }}>
-        {rows.map((row, index) => (
-          groupedCode(row.code) ? null : (
-            <Box key={`${post.id}-${index}`} sx={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid #111', minHeight: 40 }}>
-              <QtyField
-                value={row.qty}
-                onChange={(next) => commit(next > 0
-                  ? rows.map((item, itemIndex) => (itemIndex === index ? { ...item, qty: next } : item))
-                  : rows.filter((_, itemIndex) => itemIndex !== index))}
-              />
-              <TextField
-                select
-                size="small"
-                value={row.code}
-                onChange={(event) => commit(rows.map((item, itemIndex) => (itemIndex === index ? { ...item, code: event.target.value } : item)))}
-                variant="standard"
-                sx={{ flex: 1, px: 1 }}
-                SelectProps={{ renderValue: (value) => (value ? String(value) : 'Key') }}
-              >
-                <MenuItem value="">Key</MenuItem>
-                {HARDWARE_KEYS.map((item) => (
-                  <MenuItem key={item.code} value={item.code}>{item.code} · {item.description}</MenuItem>
-                ))}
-              </TextField>
-              <Button size="small" onClick={() => commit(rows.filter((_, itemIndex) => itemIndex !== index))} sx={{ minWidth: 32 }}>×</Button>
-            </Box>
-          )
-        ))}
-        <Button fullWidth onClick={() => commit([...rows, { code: '', qty: 1 }])} sx={{ borderRadius: 0, justifyContent: 'flex-start', px: 1.5 }}>
-          +
-        </Button>
-      </Box>
-        </>
+        <Box sx={{ mt: 1.5 }}>
+          <RailKindToggle
+            value={railStyle(post) || 'balcony'}
+            onChange={(kind) => onChange(railKindPatch(kind, post))}
+          />
+          <Box sx={{ mt: 1 }}>
+            {railHardwareLines(railStyle(post) || 'balcony').map((line) => (
+              <Typography key={line.code} variant="body2">{`${line.qty}  ${line.code}`}</Typography>
+            ))}
+          </Box>
+        </Box>
       )}
     </Box>
   );
@@ -4981,6 +5034,7 @@ function PlanTray({
   onPaint,
   onChange,
   onMount,
+  onRailKind,
   tool,
   onTool,
   drawScale,
@@ -4995,6 +5049,7 @@ function PlanTray({
   onPaint: (color: string) => void;
   onChange: (patch: Partial<PlanObject>) => void;
   onMount: (id: string, mode: 'top' | 'side') => void;
+  onRailKind: (id: string, kind: RailKind) => void;
   tool: Tool;
   onTool: (next: Tool) => void;
   drawScale: number;
@@ -5104,6 +5159,7 @@ function PlanTray({
             selectedId={selected?.id || null}
             onPick={onPick}
             onMount={onMount}
+            onRailKind={onRailKind}
           />
         </TraySection>
         <TraySection title="Materials">
@@ -5146,6 +5202,16 @@ function PlanTray({
   );
 }
 
+function RailKindToggle({ value, onChange }: { value: RailKind; onChange: (kind: RailKind) => void }) {
+  return (
+    <ChoiceToggle
+      value={value}
+      options={[['balcony', 'Balcony'], ['rake', 'Rake']]}
+      onChange={(next) => onChange(next === 'rake' ? 'rake' : 'balcony')}
+    />
+  );
+}
+
 function HardwarePanel({
   posts,
   supplies,
@@ -5153,6 +5219,7 @@ function HardwarePanel({
   selectedId,
   onPick,
   onMount,
+  onRailKind,
   embedded = false,
 }: {
   posts: PlanObject[];
@@ -5161,6 +5228,7 @@ function HardwarePanel({
   selectedId: string | null;
   onPick: (id: string) => void;
   onMount: (id: string, mode: 'top' | 'side') => void;
+  onRailKind: (id: string, kind: RailKind) => void;
   embedded?: boolean;
 }) {
   const [openIds, setOpenIds] = useState<string[]>([]);
@@ -5183,9 +5251,12 @@ function HardwarePanel({
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pb: 0.25 }}>{section.title}</Typography>
             {section.items.map((post) => {
               const mount = post.mountMode === 'side' ? 'side' : 'top';
+              const railKind = post.type === 'rail' ? (railStyle(post) || 'balcony') : null;
               const lines = post.type === 'post'
                 ? postHardwareLines(mount)
-                : (post.hardware || []).filter((line) => line.qty > 0 && line.code);
+                : railKind
+                  ? railHardwareLines(railKind)
+                  : (post.hardware || []).filter((line) => line.qty > 0 && line.code);
               const open = openIds.includes(post.id);
               const picked = post.id === selectedId;
               return (
@@ -5207,16 +5278,19 @@ function HardwarePanel({
                     {post.type === 'post' && (
                       <MountToggle value={mount} onChange={(mode) => onMount(post.id, mode)} />
                     )}
+                    {post.type === 'rail' && railKind && (
+                      <RailKindToggle value={railKind} onChange={(kind) => onRailKind(post.id, kind)} />
+                    )}
                   </Box>
                   {open && (
                     <Box sx={{ pl: 2.75, pb: 0.5 }}>
                       {post.model ? (
                         <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{post.model}</Typography>
                       ) : null}
-                      {post.type === 'post' && lines.map((line) => (
+                      {(post.type === 'post' || railKind) && lines.map((line) => (
                         <Typography key={line.code} variant="body2">{`${line.qty}  ${line.code}`}</Typography>
                       ))}
-                      {post.type !== 'post' && hardwareBlocks(lines).map((block, index) => (
+                      {post.type === 'rail' && !railKind && hardwareBlocks(lines).map((block, index) => (
                         block.kind === 'group' ? (
                           <BracedCodes key={block.codes.join('|')} codes={block.codes} qty={block.qty} />
                         ) : (
@@ -5442,7 +5516,9 @@ function EntityInfo({
     rows.push(['Length', formatInches(Number(object.lengthIn) || 0)]);
     rows.push(['Treads', String(object.treadCount ?? 0)]);
   } else if (object.type === 'rail') {
-    if (object.profile) rows.push(['Profile', object.profile]);
+    const kind = railStyle(object);
+    if (kind) rows.push(['Rail', kind === 'rake' ? 'Rake' : 'Balcony']);
+    else if (object.profile) rows.push(['Profile', object.profile]);
     describeRail(object, plan).forEach((segment) => {
       rows.push([
         `Segment ${segment.index + 1}`,
@@ -5507,6 +5583,15 @@ function EntityInfo({
               hardware: postHardwareLines(mode),
               footprint: { w: NEWEL_SIDE_IN, d: NEWEL_SIDE_IN },
             })}
+          />
+        </Box>
+      )}
+      {object.type === 'rail' && railStyle(object) && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
+          <Box component="span" sx={{ color: 'text.secondary', minWidth: 84 }}>Rail</Box>
+          <RailKindToggle
+            value={railStyle(object)!}
+            onChange={(kind) => onChange(railKindPatch(kind, object))}
           />
         </Box>
       )}

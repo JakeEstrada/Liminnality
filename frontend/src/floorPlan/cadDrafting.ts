@@ -55,6 +55,53 @@ export function postHardwareLines(mount: PostMount): Array<{ code: string; qty: 
   return [{ code: 'L.A.', qty: 2 }, { code: '.57N', qty: 2 }, { code: 'P.W.', qty: 2 }, plugs];
 }
 
+export type RailKind = 'rake' | 'balcony';
+
+const RAIL_LEVEL = Math.tan((12 * Math.PI) / 180);
+
+/** A line that rises less than 12 degrees is a balcony rail. Steeper is a rake. */
+export function railKindFromGeometry(a: Point, b: Point): RailKind {
+  const dx = Math.abs(b.x - a.x);
+  const dy = Math.abs(b.y - a.y);
+  if (!(dx > 0) || dy / dx > RAIL_LEVEL) return 'rake';
+  return 'balcony';
+}
+
+/** Rake: 2 R.D., 2 R.W., 2 plugs. Balcony: 2 R.C., 2 .5N, 2 R.W., 2 plugs. */
+export function railHardwareLines(kind: RailKind): Array<{ code: string; qty: number }> {
+  const plugs = { code: '1" W-O', qty: 2 };
+  if (kind === 'balcony') {
+    return [{ code: 'R.C.', qty: 2 }, { code: '.5N', qty: 2 }, { code: 'R.W.', qty: 2 }, plugs];
+  }
+  return [{ code: 'R.D.', qty: 2 }, { code: 'R.W.', qty: 2 }, plugs];
+}
+
+/** Saved choice wins. Otherwise a post-to-post rail follows its slope, then its angle. */
+export function railStyle(obj: PlanObject): RailKind | null {
+  if (obj.type !== 'rail') return null;
+  if (obj.profile === 'Rake') return 'rake';
+  if (obj.profile === 'Balcony') return 'balcony';
+  const points = obj.points || [];
+  if (points.length < 2) return null;
+  const a = points[0]?.snap;
+  const b = points[points.length - 1]?.snap;
+  if (a?.kind !== 'post' || b?.kind !== 'post' || !a.targetId || !b.targetId || a.targetId === b.targetId) return null;
+  if ((obj.segments || []).some((segment) => segment.slope === 'sloped')) return 'rake';
+  return railKindFromGeometry(points[0], points[points.length - 1]);
+}
+
+export function railKindPatch(kind: RailKind, obj?: PlanObject): Partial<PlanObject> {
+  const slope = kind === 'rake' ? 'sloped' : 'level';
+  const segments = obj?.segments?.length
+    ? obj.segments.map((segment, index) => (index === 0 ? { ...segment, slope } : segment))
+    : [{ slope }];
+  return {
+    profile: kind === 'rake' ? 'Rake' : 'Balcony',
+    hardware: railHardwareLines(kind),
+    segments,
+  };
+}
+
 /** Ctrl + / Ctrl − : one step is 10%. */
 export function sheetScaleStep(current: number, direction: 1 | -1) {
   return clampSheetScale(direction > 0 ? current * 1.1 : current / 1.1);
@@ -967,11 +1014,52 @@ export function formatArea(sqIn: number | null) {
   return `${Number((sqIn / 144).toFixed(2)).toLocaleString('en-US')} sq ft`;
 }
 
+function nearPoint(a: Point, b: Point, eps: number) {
+  return Math.hypot(a.x - b.x, a.y - b.y) <= eps;
+}
+
+/** The chain, in draw order, plus the new line, when that chain lands back on its start. */
+function polygonFromChain(byId: Map<string, PlanObject>, ids: string[], eps: number): Point[] | null {
+  if (ids.length < 3) return null;
+  const segments = ids.map((id) => byId.get(id)?.points);
+  if (segments.some((points) => !points || points.length !== 2)) return null;
+  const first = segments[0]!;
+  const second = segments[1]!;
+  let start: Point;
+  let cursor: Point;
+  if (nearPoint(first[1], second[0], eps) || nearPoint(first[1], second[1], eps)) {
+    start = first[0];
+    cursor = first[1];
+  } else if (nearPoint(first[0], second[0], eps) || nearPoint(first[0], second[1], eps)) {
+    start = first[1];
+    cursor = first[0];
+  } else {
+    return null;
+  }
+  const points: Point[] = [{ x: start.x, y: start.y }];
+  for (let index = 1; index < segments.length; index += 1) {
+    const pts = segments[index]!;
+    const next = nearPoint(pts[0], cursor, eps) ? pts[1] : nearPoint(pts[1], cursor, eps) ? pts[0] : null;
+    if (!next) return null;
+    points.push({ x: cursor.x, y: cursor.y });
+    cursor = next;
+  }
+  if (!nearPoint(cursor, start, eps)) return null;
+  if (polygonArea(points) <= 1) return null;
+  return points;
+}
+
 /**
- * When a new 2-point line closes a loop of exactly four lines, those lines
- * become one shape. The tightest loop wins if more than one closes.
+ * When a new 2-point line closes a loop of three or more lines, those lines
+ * become one shape. The chain just drawn wins, so an L stays the whole L
+ * even when a tread makes a smaller loop. Otherwise the tightest loop wins.
  */
-export function closeLineQuad(objects: PlanObject[], newId: string, eps = 1.5) {
+export function closeLineQuad(
+  objects: PlanObject[],
+  newId: string,
+  eps = 1.5,
+  chainIds?: string[],
+) {
   const lines = objects.filter((obj) => (
     obj.type === 'wall'
     && (obj.name === 'Line' || !obj.name)
@@ -979,8 +1067,14 @@ export function closeLineQuad(objects: PlanObject[], newId: string, eps = 1.5) {
     && obj.points
     && obj.points.length === 2
   ));
-  const fresh = lines.find((obj) => obj.id === newId);
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  const fresh = byId.get(newId);
   if (!fresh?.points) return null;
+  if (chainIds?.length) {
+    const ids = [...chainIds.filter((id) => id !== newId && byId.has(id)), newId];
+    const chained = polygonFromChain(byId, ids, eps);
+    if (chained) return { removeIds: ids, points: chained };
+  }
   const nodes = new Map<string, Point>();
   const edges = new Map<string, Array<{ to: string; id: string }>>();
   const addNode = (point: Point) => {
@@ -999,45 +1093,51 @@ export function closeLineQuad(objects: PlanObject[], newId: string, eps = 1.5) {
   const end = pointKey(fresh.points[1], eps);
   if (start === end) return null;
 
-  const paths: string[][] = [];
-  const walk = (from: string, usedEdges: Set<string>, usedNodes: Set<string>, depth: number, acc: string[]) => {
-    if (depth === 0) {
-      if (from === start) paths.push(acc);
-      return;
-    }
+  const paths: Array<{ ids: string[]; nodes: string[] }> = [];
+  const usedEdges = new Set<string>();
+  const usedNodes = new Set<string>([end]);
+  const accEdges: string[] = [];
+  const accNodes: string[] = [end];
+  let budget = 8000;
+  const walk = (from: string) => {
+    if (budget <= 0) return;
     (edges.get(from) || []).forEach((edge) => {
+      if (budget <= 0) return;
+      budget -= 1;
       if (edge.id === newId || usedEdges.has(edge.id)) return;
-      if (usedNodes.has(edge.to) && !(depth === 1 && edge.to === start)) return;
-      const nextEdges = new Set(usedEdges);
-      nextEdges.add(edge.id);
-      const nextNodes = new Set(usedNodes);
-      nextNodes.add(edge.to);
-      walk(edge.to, nextEdges, nextNodes, depth - 1, [...acc, edge.id]);
+      if (edge.to === start && accEdges.length >= 2) {
+        paths.push({ ids: [...accEdges, edge.id], nodes: [...accNodes, edge.to] });
+        return;
+      }
+      if (usedNodes.has(edge.to) || accEdges.length >= 23) return;
+      usedEdges.add(edge.id);
+      usedNodes.add(edge.to);
+      accEdges.push(edge.id);
+      accNodes.push(edge.to);
+      walk(edge.to);
+      accEdges.pop();
+      accNodes.pop();
+      usedNodes.delete(edge.to);
+      usedEdges.delete(edge.id);
     });
   };
-  walk(end, new Set(), new Set([end]), 3, []);
+  walk(end);
   if (!paths.length) return null;
 
   let best: { removeIds: string[]; points: Point[] } | null = null;
   let bestArea = Infinity;
   paths.forEach((path) => {
-    const removeIds = [newId, ...path];
-    const points: Point[] = [];
-    let cursor = start;
-    const used = new Set<string>();
-    for (let step = 0; step < 4; step += 1) {
-      const at = nodes.get(cursor);
-      if (!at) return;
-      points.push(at);
-      const edge = (edges.get(cursor) || []).find((item) => removeIds.includes(item.id) && !used.has(item.id));
-      if (!edge) return;
-      used.add(edge.id);
-      cursor = edge.to;
-    }
+    const startPoint = nodes.get(start);
+    if (!startPoint) return;
+    const points = [
+      startPoint,
+      ...path.nodes.slice(0, -1).map((key) => nodes.get(key)).filter((point): point is Point => Boolean(point)),
+    ];
+    if (points.length < 3) return;
     const area = polygonArea(points);
     if (area > 1 && area < bestArea) {
       bestArea = area;
-      best = { removeIds, points };
+      best = { removeIds: [newId, ...path.ids], points };
     }
   });
   return best;

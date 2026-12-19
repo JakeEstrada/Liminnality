@@ -688,6 +688,23 @@ function buildHardwareSheet(plans, rules, options = {}) {
           source,
         });
       });
+      const hardware = (Array.isArray(obj.hardware) ? obj.hardware : [])
+        .filter((line) => num(line?.qty) > 0 && String(line?.code || '').trim());
+      if (hardware.length) {
+        const source = { planId, planName, objectId: String(obj.id), assembly: 'rail' };
+        hardware.forEach((line) => {
+          const code = String(line.code).trim();
+          const known = matchHardwareKey(code);
+          contributions.push({
+            description: known ? `${known.code} · ${known.description}` : code,
+            partNumber: known ? known.code : code,
+            unit: 'ea',
+            quantity: num(line.qty),
+            source,
+          });
+        });
+        return;
+      }
       (obj.points || []).forEach((point, index) => {
         if (!point?.snap) return;
         const source = { planId, planName, objectId: String(obj.id), assembly: `connection:${index}` };

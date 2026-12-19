@@ -353,6 +353,35 @@ test('hardware typed on a post uses the shop key and adds nothing else', () => {
   assert.equal(sheet.unresolved.filter((item) => item.objectId === 'post-1').length, 0);
 });
 
+test('a rail with saved hardware keeps that kit and skips connection rules', () => {
+  const rail = {
+    id: 'rail-1',
+    type: 'rail',
+    profile: 'Rake',
+    points: [
+      { x: 0, y: 0, snap: { kind: 'post', targetId: 'p1', style: 'terminates' } },
+      { x: 40, y: 30, snap: { kind: 'post', targetId: 'p2', style: 'terminates' } },
+    ],
+    segments: [{ slope: 'sloped' }],
+    hardware: [
+      { code: 'R.D.', qty: 2 },
+      { code: 'R.W.', qty: 2 },
+      { code: '1" W-O', qty: 2 },
+    ],
+  };
+  const rules = [{
+    appliesTo: 'connection',
+    connectionStyle: 'terminates',
+    lines: [{ description: 'Rail-end connection', partNumber: '', quantity: 9, unit: 'ea' }],
+  }];
+  const sheet = buildHardwareSheet([calibrated([rail])], rules);
+  const byCode = Object.fromEntries(sheet.lines.map((line) => [line.partNumber, line.quantity]));
+  assert.equal(byCode['R.D.'], 2);
+  assert.equal(byCode['R.W.'], 2);
+  assert.equal(byCode['1" W-O'], 2);
+  assert.equal(sheet.lines.some((line) => line.description === 'Rail-end connection'), false);
+});
+
 test('distance entry accepts feet, inches, and fractions', () => {
   assert.equal(parseDistanceToInches(`6' 3 1/2"`), 75.5);
   assert.equal(parseDistanceToInches('5 ft 2 in'), 62);

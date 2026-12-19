@@ -8,6 +8,9 @@ import {
   NEWEL_SIDE_IN,
   newelHalf,
   postHardwareLines,
+  railHardwareLines,
+  railKindFromGeometry,
+  railStyle,
   closeLineQuad,
   entityAreaSqIn,
   formatArea,
@@ -88,6 +91,33 @@ describe('closeLineQuad', () => {
       line('d', { x: 0, y: 20 }, { x: 0, y: 0 }),
     ].map((obj) => (obj.id === 'd' ? obj : { ...obj, name: undefined }));
     expect(closeLineQuad(objects, 'd', 1)?.removeIds.sort()).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('closes an L even when a chord would make a smaller loop', () => {
+    const objects = [
+      line('a', { x: 0, y: 0 }, { x: 60, y: 0 }),
+      line('b', { x: 60, y: 0 }, { x: 60, y: 20 }),
+      line('c', { x: 60, y: 20 }, { x: 40, y: 20 }),
+      line('d', { x: 40, y: 20 }, { x: 40, y: 50 }),
+      line('e', { x: 40, y: 50 }, { x: 0, y: 50 }),
+      line('f', { x: 0, y: 50 }, { x: 0, y: 0 }),
+      line('chord', { x: 0, y: 0 }, { x: 40, y: 20 }),
+    ];
+    const closed = closeLineQuad(objects, 'f', 1, ['a', 'b', 'c', 'd', 'e']);
+    expect(closed?.removeIds.sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    expect(closed?.points).toHaveLength(6);
+  });
+
+  it('closes a six-sided outline that was not drawn as one chain', () => {
+    const objects = [
+      line('a', { x: 0, y: 0 }, { x: 60, y: 0 }),
+      line('b', { x: 60, y: 0 }, { x: 60, y: 20 }),
+      line('c', { x: 60, y: 20 }, { x: 40, y: 20 }),
+      line('d', { x: 40, y: 20 }, { x: 40, y: 50 }),
+      line('e', { x: 40, y: 50 }, { x: 0, y: 50 }),
+      line('f', { x: 0, y: 50 }, { x: 0, y: 0 }),
+    ];
+    expect(closeLineQuad(objects, 'f', 1)?.points).toHaveLength(6);
   });
 });
 
@@ -227,6 +257,33 @@ describe('newel size and hardware', () => {
       { code: '.57N', qty: 2 },
       { code: '1" W-O', qty: 2 },
     ]);
+  });
+
+  it('builds a rake kit for a sloped rail and a balcony kit for a level one', () => {
+    expect(railKindFromGeometry({ x: 0, y: 0 }, { x: 100, y: 4 })).toBe('balcony');
+    expect(railKindFromGeometry({ x: 0, y: 0 }, { x: 40, y: 30 })).toBe('rake');
+    expect(railHardwareLines('rake')).toEqual([
+      { code: 'R.D.', qty: 2 },
+      { code: 'R.W.', qty: 2 },
+      { code: '1" W-O', qty: 2 },
+    ]);
+    expect(railHardwareLines('balcony')).toEqual([
+      { code: 'R.C.', qty: 2 },
+      { code: '.5N', qty: 2 },
+      { code: 'R.W.', qty: 2 },
+      { code: '1" W-O', qty: 2 },
+    ]);
+    const snap = (id: string) => ({ kind: 'post' as const, targetId: id, style: 'terminates' });
+    expect(railStyle({
+      id: 'r',
+      type: 'rail',
+      profile: 'Balcony',
+      points: [
+        { x: 0, y: 0, snap: snap('a') },
+        { x: 10, y: 30, snap: snap('b') },
+      ],
+      segments: [{ slope: 'sloped' }],
+    } as PlanObject)).toBe('balcony');
   });
 });
 
