@@ -121,4 +121,8 @@ test('draft blocks extract the body and match the customer on the board', () => 
     { jobId: 'a'.repeat(24), label: 'Linda August', body: 'Hi Linda, are you ready next week?' },
   ]);
   assert.equal(stripDraftMarkers(reply), 'Here is a draft.');
+  assert.deepEqual(
+    extractTextDrafts('***DRAFT:Linda***\nHi Linda\n***END DRAFT***', jobs),
+    [{ jobId: 'a'.repeat(24), label: 'Linda August', body: 'Hi Linda' }],
+  );
 });

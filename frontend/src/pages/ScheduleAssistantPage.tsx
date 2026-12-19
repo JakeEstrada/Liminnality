@@ -474,13 +474,18 @@ export default function ScheduleAssistantPage() {
   const draftKey = (messageId: string, draft: ScheduleChatDraft, index: number) =>
     draft.id || `${messageId}:${draft.jobId || 'none'}:${index}`;
 
-  const askSendDraft = (draft: ScheduleChatDraft, key: string) => {
-    if (!draft.jobId) {
+  const resolveDraftJobId = (draft: ScheduleChatDraft, jobs?: ScheduleChat['messages'][number]['jobs']) => {
+    if (draft.jobId) return draft.jobId;
+    const list = jobs || [];
+    const byLabel = list.find((job) => job.label.toLowerCase() === draft.label.toLowerCase());
+    if (byLabel) return byLabel.jobId;
+    if (list.length === 1) return list[0].jobId;
+    return null;
+  };
+
+  const askSendDraft = (draft: ScheduleChatDraft, key: string, jobId: string | null) => {
+    if (!jobId) {
       toast.error('This draft is not linked to a job, so it cannot be sent from here.');
-      return;
-    }
-    if (!draft.hasPhone) {
-      toast.error('No phone number is on file for this customer.');
       return;
     }
     const where = draft.phoneLast4
@@ -494,7 +499,7 @@ export default function ScheduleAssistantPage() {
       confirmColor: 'primary',
       action: async () => {
         try {
-          const result = await sendScheduleCustomerText(draft.jobId!, draft.body);
+          const result = await sendScheduleCustomerText(jobId, draft.body);
           setSentDraftKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
           toast.success(
             result.phoneLast4
@@ -810,46 +815,56 @@ export default function ScheduleAssistantPage() {
                 <Box key={message.id} sx={{ mb: 3.5 }}>
                   <ChatText text={message.drafts?.length ? stripDraftMarkers(message.content) : message.content} />
                   {message.drafts?.length ? (
-                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25, mt: 1.75 }}>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mt: 1.5 }}>
                       {message.drafts.map((draft, index) => {
                         const key = draftKey(message.id, draft, index);
                         const sent = sentDraftKeys.includes(key);
+                        const jobId = resolveDraftJobId(draft, message.jobs);
                         return (
                           <Paper
                             key={key}
                             variant="outlined"
-                            sx={{ p: 1.5, borderRadius: 2, bgcolor: alpha(theme.palette.primary.main, 0.04) }}
+                            sx={{ px: 1.25, py: 1, borderRadius: 1.5, bgcolor: alpha(theme.palette.primary.main, 0.04) }}
                           >
                             <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
                               Text draft · {draft.label}
                               {draft.phoneLast4 ? ` · ···${draft.phoneLast4}` : ''}
                             </Typography>
-                            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mt: 0.75, mb: 1.25 }}>
+                            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mt: 0.5, mb: 0.75, fontSize: 13 }}>
                               {draft.body}
                             </Typography>
-                            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
+                            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
                               <Button
                                 size="small"
                                 variant="contained"
-                                startIcon={<SmsIcon fontSize="small" />}
-                                disabled={sent || !draft.jobId || !draft.hasPhone}
-                                onClick={() => askSendDraft(draft, key)}
+                                startIcon={<SmsIcon sx={{ fontSize: '14px !important' }} />}
+                                disabled={sent || !jobId}
+                                onClick={() => askSendDraft(draft, key, jobId)}
+                                sx={{
+                                  minHeight: 26,
+                                  px: 1,
+                                  py: 0,
+                                  fontSize: 12,
+                                  lineHeight: 1.2,
+                                  textTransform: 'none',
+                                  '& .MuiButton-startIcon': { mr: 0.5 },
+                                }}
                               >
-                                {sent ? 'Sent' : 'Send text'}
+                                {sent ? 'Sent' : 'Send'}
                               </Button>
-                              {draft.jobId ? (
+                              {jobId ? (
                                 <Button
                                   size="small"
-                                  onClick={() => openJobOverlay({ jobId: draft.jobId!, tab: 'messages' })}
+                                  onClick={() => openJobOverlay({ jobId, tab: 'messages' })}
+                                  sx={{ minHeight: 26, px: 1, py: 0, fontSize: 12, textTransform: 'none' }}
                                 >
-                                  Open messages
+                                  Messages
                                 </Button>
-                              ) : null}
-                              {!draft.hasPhone && draft.jobId ? (
+                              ) : (
                                 <Typography variant="caption" color="text.secondary">
-                                  Add a phone on the job or customer first
+                                  Not linked to a job
                                 </Typography>
-                              ) : null}
+                              )}
                             </Box>
                           </Paper>
                         );

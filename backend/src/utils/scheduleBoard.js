@@ -155,6 +155,35 @@ function draftBlockRegex() {
   return /\*\*\*DRAFT:\s*([^*\n]+?)\s*\*\*\*\s*\r?\n([\s\S]*?)\r?\n\*\*\*END DRAFT\*\*\*/gi;
 }
 
+function matchDraftJob(label, body, jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  if (!list.length) return null;
+  const hit = jobsMentioned(label, list, 1)[0]
+    || jobsMentioned(body.slice(0, 240), list, 1)[0];
+  if (hit) return hit;
+  const first = String(label || '').trim().split(/\s+/)[0];
+  if (first.length >= 3) {
+    const needle = first.toLowerCase();
+    const matches = list.filter((job) => {
+      const customer = String(job.customer || job.label || '').trim().toLowerCase();
+      return customer === needle || customer.startsWith(`${needle} `);
+    });
+    if (matches.length === 1) {
+      return {
+        jobId: matches[0].jobId,
+        label: matches[0].customer || matches[0].label || label,
+      };
+    }
+  }
+  if (list.length === 1 && list[0].jobId) {
+    return {
+      jobId: list[0].jobId,
+      label: list[0].customer || list[0].label || label || 'Customer',
+    };
+  }
+  return null;
+}
+
 /** Pull customer text drafts the model wrapped for the Send button. */
 function extractTextDrafts(reply, jobs, limit = 8) {
   const text = String(reply || '');
@@ -167,9 +196,7 @@ function extractTextDrafts(reply, jobs, limit = 8) {
     const label = String(match[1] || '').replace(/\s+/g, ' ').trim();
     const body = String(match[2] || '').trim().slice(0, 1600);
     if (!body) continue;
-    const hit = jobsMentioned(label, list, 1)[0]
-      || jobsMentioned(body.slice(0, 200), list, 1)[0]
-      || null;
+    const hit = matchDraftJob(label, body, list);
     drafts.push({
       jobId: hit?.jobId || undefined,
       label: hit?.label || label || 'Customer',

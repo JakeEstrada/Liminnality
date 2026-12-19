@@ -221,10 +221,15 @@ function phoneFromJob(job) {
   const candidates = [
     customer?.primaryPhone,
     ...(Array.isArray(customer?.phones) ? customer.phones : []),
-    ...(Array.isArray(customer?.contactPhones) ? customer.contactPhones.map((row) => row?.value) : []),
+    ...(Array.isArray(customer?.contactPhones) ? customer.contactPhones.map((row) => row?.value || row?.phone || row) : []),
     job?.jobContact?.phone,
   ];
-  return candidates.map((value) => String(value || '').trim()).find(Boolean) || '';
+  for (const value of candidates) {
+    const raw = String(value || '').trim();
+    if (!raw) continue;
+    if (phoneKey(raw) || normalizeToE164(raw)) return raw;
+  }
+  return '';
 }
 
 async function enrichDrafts(drafts) {
