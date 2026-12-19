@@ -354,10 +354,66 @@ function axisCrossing(from: Point, axis: 'x' | 'y', a: Point, b: Point) {
   return axis === 'x' ? a.x + (b.x - a.x) * t : a.y + (b.y - a.y) * t;
 }
 
-export type LineSnapKind = 'vertex' | 'midpoint' | 'edge' | 'axis' | 'grid' | 'free';
-export type LineSnap = Point & { kind: LineSnapKind; axis?: 'x' | 'y'; align?: Point };
+export type LineSnapKind = 'vertex' | 'midpoint' | 'edge' | 'axis' | 'parallel' | 'perpendicular' | 'align' | 'grid' | 'free';
+export type LineSnap = Point & {
+  kind: LineSnapKind;
+  axis?: 'x' | 'y';
+  align?: Point;
+  /** Direction a parallel or perpendicular lock can keep. */
+  dir?: { ux: number; uy: number };
+};
+export type InferenceLock =
+  | { type: 'x' | 'y' }
+  | { type: 'parallel' | 'perpendicular'; ux: number; uy: number };
 
 const AXIS_SLOPE = Math.tan((3 * Math.PI) / 180);
+const DIRECTION_SLOPE = Math.tan((5 * Math.PI) / 180);
+
+function edgeUnit(a: Point, b: Point) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (!(len > 1e-6)) return null;
+  return { ux: dx / len, uy: dy / len };
+}
+
+function projectThrough(from: Point, ux: number, uy: number, pt: Point) {
+  const t = (pt.x - from.x) * ux + (pt.y - from.y) * uy;
+  return { x: from.x + ux * t, y: from.y + uy * t };
+}
+
+function nearestDirected(
+  from: Point,
+  pt: Point,
+  edges: Array<{ a: Point; b: Point }>,
+  reach: number,
+) {
+  let best: { kind: 'parallel' | 'perpendicular'; ux: number; uy: number; gap: number; align?: Point } | null = null;
+  edges.forEach((edge) => {
+    const unit = edgeUnit(edge.a, edge.b);
+    if (!unit) return;
+    (['parallel', 'perpendicular'] as const).forEach((kind) => {
+      const ux = kind === 'parallel' ? unit.ux : -unit.uy;
+      const uy = kind === 'parallel' ? unit.uy : unit.ux;
+      if (!directionClose(from, pt, ux, uy)) return;
+      const point = projectThrough(from, ux, uy, pt);
+      const gap = Math.hypot(point.x - pt.x, point.y - pt.y);
+      if (gap > reach || (best && gap >= best.gap)) return;
+      const onEdge = projectToSegment(point, edge.a, edge.b);
+      best = { kind, ux, uy, gap, align: { x: onEdge.x, y: onEdge.y } };
+    });
+  });
+  return best;
+}
+
+function directionClose(from: Point, pt: Point, ux: number, uy: number) {
+  const dx = pt.x - from.x;
+  const dy = pt.y - from.y;
+  const len = Math.hypot(dx, dy);
+  if (!(len > 1)) return false;
+  const along = Math.abs((dx / len) * ux + (dy / len) * uy);
+  return along >= Math.cos(Math.atan(DIRECTION_SLOPE));
+}
 
 /**
  * Snap for the line and arc tools. Endpoints, then midpoints. With a start point,
@@ -377,6 +433,7 @@ export function snapLinePoint(
     gridPitch?: number;
     gridRadius?: number;
     ignoreIds?: Iterable<string>;
+    lock?: InferenceLock | null;
   },
 ): LineSnap {
   const radius = options.radius;
@@ -392,13 +449,17 @@ export function snapLinePoint(
   const pitch = options.gridPitch || 0;
   const gridRadius = options.gridRadius || 0;
   const from = options.from;
+  const reach = options.axisRadius ?? radius;
   if (from) {
+    const forced = options.lock?.type === 'x' || options.lock?.type === 'y' ? options.lock.type : null;
     const dx = pt.x - from.x;
     const dy = pt.y - from.y;
-    const tolerance = Math.max(options.axisRadius ?? radius, Math.hypot(dx, dy) * AXIS_SLOPE);
-    let axis: 'x' | 'y' | null = null;
-    if (Math.abs(dy) <= tolerance && Math.abs(dy) <= Math.abs(dx)) axis = 'x';
-    else if (Math.abs(dx) <= tolerance) axis = 'y';
+    const tolerance = Math.max(reach, Math.hypot(dx, dy) * AXIS_SLOPE);
+    let axis: 'x' | 'y' | null = forced;
+    if (!axis) {
+      if (Math.abs(dy) <= tolerance && Math.abs(dy) <= Math.abs(dx)) axis = 'x';
+      else if (Math.abs(dx) <= tolerance) axis = 'y';
+    }
     if (axis) {
       const lock = axis;
       const along = lock === 'x' ? pt.x : pt.y;
@@ -433,6 +494,14 @@ export function snapLinePoint(
       }
       return { ...place(along), kind: 'axis', axis: lock };
     }
+
+    const directed = options.lock?.type === 'parallel' || options.lock?.type === 'perpendicular'
+      ? { kind: options.lock.type, ux: options.lock.ux, uy: options.lock.uy, gap: 0 }
+      : nearestDirected(from, pt, edges, reach);
+    if (directed && (options.lock || directed.gap <= reach)) {
+      const point = projectThrough(from, directed.ux, directed.uy, pt);
+      return { ...point, kind: directed.kind, dir: { ux: directed.ux, uy: directed.uy }, align: directed.align };
+    }
   }
 
   let onEdge: { x: number; y: number; d: number } | null = null;
@@ -441,6 +510,18 @@ export function snapLinePoint(
     if (hit.d <= radius && (!onEdge || hit.d < onEdge.d)) onEdge = hit;
   }
   if (onEdge) return { x: onEdge.x, y: onEdge.y, kind: 'edge' };
+  let aligned: { point: Point; align: Point; gap: number } | null = null;
+  corners.forEach((corner) => {
+    const dx = Math.abs(corner.x - pt.x);
+    const dy = Math.abs(corner.y - pt.y);
+    if (dx <= radius && dx <= dy && (!aligned || dx < aligned.gap)) {
+      aligned = { point: { x: corner.x, y: pt.y }, align: corner, gap: dx };
+    }
+    if (dy <= radius && dy < dx && (!aligned || dy < aligned.gap)) {
+      aligned = { point: { x: pt.x, y: corner.y }, align: corner, gap: dy };
+    }
+  });
+  if (aligned) return { ...aligned.point, kind: 'align', align: aligned.align };
   if (pitch > 0 && gridRadius > 0) {
     const dot = snapToGrid(pt, pitch);
     if (Math.hypot(dot.x - pt.x, dot.y - pt.y) <= gridRadius) return { ...dot, kind: 'grid' };

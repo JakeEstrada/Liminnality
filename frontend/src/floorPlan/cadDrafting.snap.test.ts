@@ -94,6 +94,34 @@ describe('closeLineQuad', () => {
 describe('snapLinePoint', () => {
   const loose = { radius: 10, axisRadius: 8, gridPitch: pitch, gridRadius: 6 };
 
+  it('snaps parallel to an existing edge and perpendicular to one', () => {
+    const objects = [line('a', { x: 0, y: 0 }, { x: 100, y: 40 })];
+    const parallel = snapLinePoint({ x: 80, y: 2 }, objects, scale, { radius: 12, axisRadius: 14, from: { x: 0, y: -30 } });
+    expect(parallel.kind).toBe('parallel');
+    const run = parallel.x - 0;
+    const rise = parallel.y - (-30);
+    expect(rise / run).toBeCloseTo(40 / 100, 2);
+
+    const perpendicular = snapLinePoint({ x: 18, y: -26 }, objects, scale, { radius: 12, axisRadius: 16, from: { x: 0, y: 20 } });
+    expect(perpendicular.kind).toBe('perpendicular');
+  });
+
+  it('lines a point up with an endpoint that is not on the drawing axis', () => {
+    const objects = [line('a', { x: 100, y: 80 }, { x: 140, y: 80 })];
+    const snapped = snapLinePoint({ x: 102, y: 20 }, objects, scale, { radius: 10, axisRadius: 8, from: { x: 0, y: 0 } });
+    expect(snapped).toMatchObject({ x: 100, kind: 'align', align: { x: 100, y: 80 } });
+  });
+
+  it('holds an arrow lock even when the pointer leaves the axis', () => {
+    const snapped = snapLinePoint(
+      { x: 80, y: 40 },
+      [],
+      scale,
+      { radius: 10, axisRadius: 8, from: { x: 0, y: 0 }, lock: { type: 'x' } },
+    );
+    expect(snapped).toMatchObject({ x: 80, y: 0, kind: 'axis', axis: 'x' });
+  });
+
   it('leaves a point between grid dots where it was drawn', () => {
     expect(snapLinePoint({ x: 44, y: 51 }, [], scale, loose)).toEqual({ x: 44, y: 51, kind: 'free' });
   });

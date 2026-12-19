@@ -14,7 +14,7 @@ const { shopWeekLabel } = require('../utils/jobMemoryQuery');
 const { chatTitleFromMessage, jobsMentioned } = require('../utils/scheduleBoard');
 
 const DEFAULT_MODEL = 'gpt-4.1-mini';
-const MAX_TOOL_ROUNDS = 6;
+const MAX_TOOL_ROUNDS = 2;
 const MAX_MESSAGE_CHARS = 4000;
 const HISTORY_MESSAGES = 16;
 const MAX_STORED_MESSAGES = 400;
@@ -25,7 +25,7 @@ const TOOLS = [
     function: {
       name: 'get_schedule_board',
       description:
-        'Every signed job from deposit through install: stage, days in stage, install dates and crew, recent notes, recent customer texts, open tasks, appointments, and flags such as an unanswered text or no contact in two weeks. Also loose open tasks and recent texts that are not on a board job. Call this first for what is coming up, who is next, who is waiting on something, or who to reach out to.',
+        'Only call this when the user asks about sales estimates, which are not on the schedule board already in the prompt. Pass includeSales true.',
       parameters: {
         type: 'object',
         properties: {
@@ -134,7 +134,7 @@ function systemPrompt(project) {
   const lines = [
     'You are the scheduling assistant for a stair and woodworking shop. You help the office plan installs: who is next, what is coming up, who is waiting on what, and who needs a call or a text.',
     `Today is ${week.weekday}, ${week.today}. The shop week runs Friday through Thursday. This shop week is ${week.thisWeek.start} through ${week.thisWeek.end}.`,
-    'Ground every answer in shop data. For the schedule, what is coming up, who is next, who is waiting, or who to reach out to, call get_schedule_board first. It holds every signed job with its stage, install dates, recent notes, recent customer texts, open tasks, appointments, and flags.',
+    'Ground every answer in shop data. The current schedule board is already included below. Use it for what is coming up, who is next, who is waiting, and who to reach out to. Do not call get_schedule_board unless they ask about sales estimates.',
     'Read the notes and texts closely. Pull out what the customer or crew actually said: ready dates ("ready next week"), what they are waiting on (flooring, tile, paint, permits, glass, stain, a decision, a deposit), materials ordered or on back order, and promises the shop made. Turn "next week" into a real date from the day it was said, and say when it was said.',
     'Who is next: jobs with an upcoming install date in date order. Then Ready to Schedule jobs, longest waiting first, but anyone who said they are not ready goes after the ones who are. Then Fabrication, Job Prep, and Deposit Pending with what is still open.',
     'The "Shop to-do" flag (floor plans, takeoff, hardware) is the shop\'s own paperwork and ordering. It is never a reason to contact a customer. List it as a shop to-do, not as a reach out.',
@@ -258,12 +258,26 @@ async function runTool(name, args, ctx) {
   return { error: 'Unknown tool' };
 }
 
+const boardCache = new Map();
+const BOARD_CACHE_MS = 20000;
+
+async function currentBoard(tenantId) {
+  const key = String(tenantId || '');
+  const hit = key ? boardCache.get(key) : null;
+  if (hit && Date.now() - hit.at < BOARD_CACHE_MS) return hit.board;
+  const board = await buildScheduleBoard({ includeSales: false });
+  if (key) boardCache.set(key, { at: Date.now(), board });
+  return board;
+}
+
 async function runScheduleAssistant({ req, history, project }) {
+  const board = await currentBoard(req.user?.tenantId);
   const messages = [
-    { role: 'system', content: systemPrompt(project) },
+    { role: 'system', content: `${systemPrompt(project)}\n\nCurrent schedule board:\n${JSON.stringify(board)}` },
     ...history.map((message) => ({ role: message.role, content: message.content })),
   ];
-  const ctx = { req, boards: {}, jobNames: new Map() };
+  const ctx = { req, boards: { signed: board }, jobNames: new Map() };
+  (board.jobs || []).forEach((job) => ctx.jobNames.set(job.jobId, job));
   let model = process.env.SCHEDULE_AI_MODEL || DEFAULT_MODEL;
   const ask = async (payload) => {
     try {

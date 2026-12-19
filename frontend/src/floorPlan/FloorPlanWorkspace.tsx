@@ -64,6 +64,7 @@ import {
   formatMeasure,
   intersectBoxes,
   isDraftingShape,
+  type InferenceLock,
   NEWEL_SIDE_IN,
   newelHalf,
   postHardwareLines,
@@ -545,6 +546,9 @@ const SNAP_INK: Partial<Record<LineSnap['kind'], string>> = {
   vertex: '#2e7d32',
   midpoint: '#00acc1',
   edge: '#c62828',
+  parallel: '#c2185b',
+  perpendicular: '#c2185b',
+  align: '#1565c0',
   grid: '#106a9b',
 };
 
@@ -559,8 +563,19 @@ function snapLabel(snap: LineSnap) {
   if (snap.kind === 'vertex') return 'Endpoint';
   if (snap.kind === 'midpoint') return 'Midpoint';
   if (snap.kind === 'edge') return 'On edge';
-  if (snap.kind === 'axis') return snap.axis === 'x' ? 'Horizontal' : 'Vertical';
+  if (snap.kind === 'parallel') return 'Parallel';
+  if (snap.kind === 'perpendicular') return 'Perpendicular';
+  if (snap.kind === 'align') return 'On line';
+  if (snap.kind === 'axis') return snap.axis === 'x' ? 'On red axis' : 'On green axis';
   return '';
+}
+
+function snapInk(snap: LineSnap | null) {
+  if (!snap) return PLAN_INK;
+  if (snap.kind === 'parallel' || snap.kind === 'perpendicular') return '#c2185b';
+  if (snap.kind === 'align') return '#1565c0';
+  if (snap.axis) return axisInk(snap.axis);
+  return PLAN_INK;
 }
 
 /** The point `distance` from start toward aim. With no direction yet it goes right. */
@@ -1036,6 +1051,9 @@ export default function FloorPlanWorkspace({
   const copyModeRef = useRef(false);
   const copyTapRef = useRef(false);
   const shiftRef = useRef(false);
+  const inferenceLockRef = useRef<InferenceLock | null>(null);
+  const lastLineSnapRef = useRef<LineSnap | null>(null);
+  const shiftLockRef = useRef(false);
   const lastClientRef = useRef<{ x: number; y: number } | null>(null);
   const railContinueRef = useRef<Point | null>(null);
   const lastPointerRef = useRef<Point | null>(null);
@@ -1341,6 +1359,9 @@ export default function FloorPlanWorkspace({
     railContinueRef.current = null;
     setArcDraft(null);
     setLineSnap(null);
+    inferenceLockRef.current = null;
+    lastLineSnapRef.current = null;
+    shiftLockRef.current = false;
     setWallDraft(null);
     setRubber(null);
     setGuides([]);
@@ -1608,14 +1629,16 @@ export default function FloorPlanWorkspace({
   }
 
   function lineSnapAt(pt: Point, from: Point | null): LineSnap {
-    if (shiftRef.current) return { x: pt.x, y: pt.y, kind: 'free' };
-    return snapLinePoint(pt, objectsRef.current, drawScale, {
+    const snap = snapLinePoint(pt, objectsRef.current, drawScale, {
       from,
-      radius: planUnits(12),
-      axisRadius: planUnits(8),
+      radius: planUnits(14),
+      axisRadius: planUnits(10),
       gridPitch: blankMode ? gridPitch : 0,
       gridRadius: planUnits(6),
+      lock: inferenceLockRef.current,
     });
+    lastLineSnapRef.current = snap;
+    return snap;
   }
 
   function nearestVertex(pt: Point, ids?: string[]) {
@@ -1858,9 +1881,15 @@ export default function FloorPlanWorkspace({
       setContextMenu({ x: event.clientX, y: event.clientY });
       return;
     }
-    if (!hit || (hit.type !== 'post' && hit.type !== 'rail')) return;
+    if (!hit || hit.type === 'post' || hit.type !== 'rail') {
+      if (hit?.type === 'post' && !chosen.includes(hit.id)) {
+        setSelectedId(hit.id);
+        setHighlight([hit.id]);
+      }
+      return;
+    }
     const posts = chosen.includes(hit.id)
-      ? objectsRef.current.filter((obj) => (obj.type === 'post' || obj.type === 'rail') && chosen.includes(obj.id))
+      ? objectsRef.current.filter((obj) => obj.type === 'rail' && chosen.includes(obj.id))
       : objectsRef.current.filter((obj) => obj.id === hit.id);
     if (!chosen.includes(hit.id)) {
       setSelectedId(hit.id);
@@ -2180,6 +2209,18 @@ export default function FloorPlanWorkspace({
     }
     if (tool === 'move' || tool === 'scale') {
       const at = draftSnap(pt);
+      if (tool === 'move' && event.shiftKey) {
+        const hit = hitTest(pt);
+        if (hit) {
+          const next = highlight.includes(hit.id)
+            ? highlight.filter((id) => id !== hit.id)
+            : [...highlight, hit.id];
+          setHighlight(next);
+          setSelectedId(next[next.length - 1] || null);
+          ignoreClick.current = true;
+          return;
+        }
+      }
       if (tool === 'move' && copyModeRef.current) {
         if (placeCopyRef.current) {
           const grab = placeCopyRef.current.grab;
@@ -2205,13 +2246,11 @@ export default function FloorPlanWorkspace({
         }
         if (!ids.length) return;
         const vertex = nearestVertex(at, ids) || nearestVertex(pt, ids);
-        if (!vertex) {
-          toast.error('Snap to a corner or center, then click');
-          return;
-        }
-        setSelectedId(vertex.id);
-        if (!ids.includes(vertex.id)) setHighlight([vertex.id]);
-        setPlaceCopy({ sourceIds: ids.includes(vertex.id) ? ids : [vertex.id], grab: vertex.point, cursor: at });
+        const grab = vertex?.point || selectionCenter(objectsRef.current, ids);
+        const sourceIds = vertex && ids.includes(vertex.id) ? ids : ids;
+        setSelectedId(sourceIds[0]);
+        setHighlight(sourceIds);
+        setPlaceCopy({ sourceIds, grab, cursor: at });
         ignoreClick.current = true;
         return;
       }
@@ -2354,6 +2393,7 @@ export default function FloorPlanWorkspace({
       dragRef.current = {
         kind: 'pending-select',
         id: hit?.id,
+        ids: event.shiftKey ? highlight.slice() : [],
         last: { x: event.clientX, y: event.clientY },
         planLast: pt,
         originX: event.clientX,
@@ -2544,7 +2584,8 @@ export default function FloorPlanWorkspace({
       return;
     }
     if (drag.kind === 'select' && drag.planLast) {
-      const ids = idsInRect(objectsRef.current, drag.planLast, pt, scale);
+      const found = idsInRect(objectsRef.current, drag.planLast, pt, scale);
+      const ids = drag.ids?.length ? [...new Set([...drag.ids, ...found])] : found;
       setMarquee({ start: drag.planLast, current: pt });
       setHighlight(ids);
       setSelectedId(ids[0] || null);
@@ -2682,10 +2723,15 @@ export default function FloorPlanWorkspace({
       setMarquee(null);
       ignoreClick.current = true;
     } else if (drag?.kind === 'pending-select') {
-      if (drag.id) {
+      const base = drag.ids || [];
+      if (drag.id && (event.shiftKey || shiftRef.current)) {
+        const next = base.includes(drag.id) ? base.filter((id) => id !== drag.id) : [...base, drag.id];
+        setHighlight(next);
+        setSelectedId(next[next.length - 1] || null);
+      } else if (drag.id) {
         setSelectedId(drag.id);
         setHighlight([drag.id]);
-      } else {
+      } else if (!(event.shiftKey || shiftRef.current)) {
         setSelectedId(null);
         setHighlight([]);
       }
@@ -3113,6 +3159,9 @@ export default function FloorPlanWorkspace({
         lineChainRef.current = [];
         setArcDraft(null);
         setLineSnap(null);
+        inferenceLockRef.current = null;
+        lastLineSnapRef.current = null;
+        shiftLockRef.current = false;
         setMeasurePoints([]);
         setMeasureLive(null);
         setVcb('');
@@ -3134,8 +3183,37 @@ export default function FloorPlanWorkspace({
         event.preventDefault();
       } else if (event.key === 'Shift') {
         shiftRef.current = true;
+        const drawing = actionsRef.current.tool === 'line' || actionsRef.current.tool === 'curve';
+        const snap = lastLineSnapRef.current;
+        if (drawing && !event.repeat && snap) {
+          if (snap.kind === 'axis' && snap.axis) {
+            inferenceLockRef.current = { type: snap.axis };
+            shiftLockRef.current = true;
+          } else if ((snap.kind === 'parallel' || snap.kind === 'perpendicular') && snap.dir) {
+            inferenceLockRef.current = { type: snap.kind, ux: snap.dir.ux, uy: snap.dir.uy };
+            shiftLockRef.current = true;
+          }
+        }
         actionsRef.current.resyncPointer();
         actionsRef.current.syncRail();
+      } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const drawing = actionsRef.current.tool === 'line' || actionsRef.current.tool === 'curve';
+        if (drawing) {
+          const current = inferenceLockRef.current;
+          const snap = lastLineSnapRef.current;
+          let next: InferenceLock | null = current;
+          if (event.key === 'ArrowRight') next = current?.type === 'x' ? null : { type: 'x' };
+          else if (event.key === 'ArrowLeft') next = current?.type === 'y' ? null : { type: 'y' };
+          else if (event.key === 'ArrowUp') next = null;
+          else if (current?.type === 'parallel' || current?.type === 'perpendicular') next = null;
+          else if (snap?.dir && (snap.kind === 'parallel' || snap.kind === 'perpendicular')) {
+            next = { type: snap.kind, ux: snap.dir.ux, uy: snap.dir.uy };
+          }
+          inferenceLockRef.current = next;
+          shiftLockRef.current = false;
+          actionsRef.current.resyncPointer();
+          event.preventDefault();
+        }
       } else if (event.key === 'Control' && !event.repeat && actionsRef.current.tool === 'move') {
         copyTapRef.current = true;
         event.preventDefault();
@@ -3165,6 +3243,10 @@ export default function FloorPlanWorkspace({
     function onKeyUp(event: KeyboardEvent) {
       if (event.key === 'Shift') {
         shiftRef.current = false;
+        if (shiftLockRef.current) {
+          shiftLockRef.current = false;
+          inferenceLockRef.current = null;
+        }
         actionsRef.current.resyncPointer();
         actionsRef.current.syncRail();
         return;
@@ -3721,7 +3803,7 @@ export default function FloorPlanWorkspace({
                   <polyline
                     points={arcPreview.map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
-                    stroke={axisInk(arcDraft?.end ? undefined : lineSnap?.axis)}
+                    stroke={arcDraft?.end ? PLAN_INK : snapInk(lineSnap)}
                     strokeWidth={1.5}
                     strokeDasharray="6 4"
                     style={{ pointerEvents: 'none' }}
@@ -3836,7 +3918,7 @@ export default function FloorPlanWorkspace({
                     y1={lineStart.y}
                     x2={linePreview.x}
                     y2={linePreview.y}
-                    stroke={axisInk(lineSnap?.axis)}
+                    stroke={snapInk(lineSnap)}
                     strokeWidth={1.5}
                     strokeDasharray="6 4"
                     style={{ pointerEvents: 'none' }}
@@ -3901,7 +3983,9 @@ export default function FloorPlanWorkspace({
                   const obj = objects.find((item) => item.id === id);
                   if (!obj) return null;
                   const verts = objectVertices(obj, drawScale);
-                  const handle = Math.max(2.2, planUnits(4));
+                  const handle = obj.type === 'post'
+                    ? Math.max(0.55, newelHalf(drawScale) * 0.28)
+                    : Math.max(0.9, drawScale * 0.35);
                   return (
                     <g key={`sel-${id}`} style={{ pointerEvents: 'none' }}>
                       {verts.map((vertex, index) => (
@@ -3912,7 +3996,7 @@ export default function FloorPlanWorkspace({
                           r={handle}
                           fill="#fff"
                           stroke={SELECT_STROKE}
-                          strokeWidth={Math.max(1.2, planUnits(1.5))}
+                          strokeWidth={Math.max(0.35, handle * 0.35)}
                         />
                       ))}
                     </g>
@@ -4083,7 +4167,7 @@ export default function FloorPlanWorkspace({
                   variant="caption"
                   color="text.secondary"
                   sx={{ whiteSpace: 'nowrap' }}
-                  title="Ctrl+scroll, or Ctrl + and Ctrl −, resizes the grid and the drawing on the paper. The list on the left stays the same size. With Move, drag empty space to slide the drawing on the paper. Hold Shift to place without snapping."
+                  title="Ctrl+scroll, or Ctrl + and Ctrl −, resizes the drawing on the paper, including the newels. Shift-click adds to the selection, then M and Ctrl copy everything selected. While drawing a line, Shift or the arrow keys lock the inference. Right arrow is the red axis, left arrow is the green axis, down arrow locks parallel or perpendicular."
                 >
                   {`Paper ${Math.round(sheetScale * 100)}% · Shift ignores snap`}
                 </Typography>
@@ -4540,7 +4624,7 @@ function MountToggle({ value, onChange }: { value: 'top' | 'side'; onChange: (mo
   return (
     <ChoiceToggle
       value={value}
-      options={[['top', 'Top'], ['side', 'Side']]}
+      options={[['top', 'Top mount'], ['side', 'Half mount']]}
       onChange={(next) => onChange(next === 'side' ? 'side' : 'top')}
     />
   );
