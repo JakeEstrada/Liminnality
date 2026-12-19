@@ -2,11 +2,21 @@ import api from './axios';
 
 export type ScheduleChatJobRef = { jobId: string; label: string };
 
+export type ScheduleChatDraft = {
+  id?: string;
+  jobId: string | null;
+  label: string;
+  body: string;
+  phoneLast4?: string | null;
+  hasPhone?: boolean;
+};
+
 export type ScheduleChatMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   jobs?: ScheduleChatJobRef[];
+  drafts?: ScheduleChatDraft[];
   createdAt?: string;
 };
 
@@ -79,6 +89,17 @@ export async function updateScheduleProject(id: string, patch: { name?: string; 
 
 export async function deleteScheduleProject(id: string) {
   await api.delete(`/schedule-chat/projects/${id}`);
+}
+
+export async function sendScheduleCustomerText(jobId: string, message: string) {
+  const { data } = await api.post<{
+    ok: boolean;
+    sid?: string;
+    to?: string;
+    label?: string;
+    phoneLast4?: string | null;
+  }>('/schedule-chat/send-customer-text', { jobId, message });
+  return data;
 }
 
 export function scheduleChatError(error: unknown, fallback: string) {

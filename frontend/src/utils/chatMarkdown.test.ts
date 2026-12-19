@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inlineParts, parseChatBlocks } from './chatMarkdown';
+import { inlineParts, parseChatBlocks, stripDraftMarkers } from './chatMarkdown';
 
 describe('parseChatBlocks', () => {
   it('reads headings, bullets, and paragraphs the way the assistant writes them', () => {
@@ -44,5 +44,20 @@ describe('inlineParts', () => {
       { text: ': waiting on flooring', bold: false },
     ]);
     expect(inlineParts('no bold here')).toEqual([{ text: 'no bold here', bold: false }]);
+  });
+});
+
+describe('stripDraftMarkers', () => {
+  it('removes draft blocks so the Send card can show them instead', () => {
+    const text = [
+      'Here is a draft.',
+      '',
+      '***DRAFT:Linda August***',
+      'Hi Linda, are you ready next week?',
+      '***END DRAFT***',
+      '',
+      'Say the word and we can send it.',
+    ].join('\n');
+    expect(stripDraftMarkers(text)).toBe('Here is a draft.\n\nSay the word and we can send it.');
   });
 });

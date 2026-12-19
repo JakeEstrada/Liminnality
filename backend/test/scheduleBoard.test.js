@@ -7,6 +7,8 @@ const {
   scheduleFlags,
   chatTitleFromMessage,
   jobsMentioned,
+  extractTextDrafts,
+  stripDraftMarkers,
 } = require('../src/utils/scheduleBoard');
 
 const NOW = new Date('2026-12-18T20:00:00Z');
@@ -102,4 +104,21 @@ test('replies link back to the jobs they name', () => {
     { jobId: 'a'.repeat(24), label: 'Maria Gonzalez' },
   ]);
   assert.deepEqual(jobsMentioned('Nothing on the parkway today.', jobs), []);
+});
+
+test('draft blocks extract the body and match the customer on the board', () => {
+  const jobs = [
+    { jobId: 'a'.repeat(24), customer: 'Linda August', title: 'August rail' },
+    { jobId: 'b'.repeat(24), customer: 'Tom Reed', title: 'Reed rail' },
+  ];
+  const reply = [
+    'Here is a draft.',
+    '***DRAFT:Linda August***',
+    'Hi Linda, are you ready next week?',
+    '***END DRAFT***',
+  ].join('\n');
+  assert.deepEqual(extractTextDrafts(reply, jobs), [
+    { jobId: 'a'.repeat(24), label: 'Linda August', body: 'Hi Linda, are you ready next week?' },
+  ]);
+  assert.equal(stripDraftMarkers(reply), 'Here is a draft.');
 });

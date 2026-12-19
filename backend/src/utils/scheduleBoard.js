@@ -151,6 +151,42 @@ function chatTitleFromMessage(text) {
   return `${(space > 30 ? cut.slice(0, space) : cut).trim()}…`;
 }
 
+function draftBlockRegex() {
+  return /\*\*\*DRAFT:\s*([^*\n]+?)\s*\*\*\*\s*\r?\n([\s\S]*?)\r?\n\*\*\*END DRAFT\*\*\*/gi;
+}
+
+/** Pull customer text drafts the model wrapped for the Send button. */
+function extractTextDrafts(reply, jobs, limit = 8) {
+  const text = String(reply || '');
+  if (!text) return [];
+  const list = Array.isArray(jobs) ? jobs : [];
+  const drafts = [];
+  const pattern = draftBlockRegex();
+  let match;
+  while ((match = pattern.exec(text)) && drafts.length < limit) {
+    const label = String(match[1] || '').replace(/\s+/g, ' ').trim();
+    const body = String(match[2] || '').trim().slice(0, 1600);
+    if (!body) continue;
+    const hit = jobsMentioned(label, list, 1)[0]
+      || jobsMentioned(body.slice(0, 200), list, 1)[0]
+      || null;
+    drafts.push({
+      jobId: hit?.jobId || undefined,
+      label: hit?.label || label || 'Customer',
+      body,
+    });
+  }
+  return drafts;
+}
+
+/** Hide draft markers in the chat bubble when the Send card is shown instead. */
+function stripDraftMarkers(reply) {
+  return String(reply || '')
+    .replace(draftBlockRegex(), '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function escapeRegex(value) {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -216,4 +252,6 @@ module.exports = {
   scheduleFlags,
   chatTitleFromMessage,
   jobsMentioned,
+  extractTextDrafts,
+  stripDraftMarkers,
 };

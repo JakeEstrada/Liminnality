@@ -11,6 +11,7 @@ const {
   deleteChat,
   startChat,
   sendMessage,
+  sendCustomerText,
 } = require('../controllers/scheduleChatController');
 
 router.use(requireAuth);
@@ -23,5 +24,6 @@ router.get('/chats/:id', getChat);
 router.patch('/chats/:id', updateChat);
 router.delete('/chats/:id', deleteChat);
 router.post('/chats/:id/messages', sendMessage);
+router.post('/send-customer-text', sendCustomerText);
 
 module.exports = router;

@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const ScheduleChat = require('../models/ScheduleChat');
 const ScheduleChatProject = require('../models/ScheduleChatProject');
+const Job = require('../models/Job');
 const { openaiChat } = require('../services/openaiChat');
 const { fetchGlobalCustomerSearchResults } = require('./customerController');
 const {
@@ -11,7 +12,13 @@ const {
 } = require('../services/assistantDataService');
 const { buildScheduleBoard, searchShopMessages, loadActiveJobNames } = require('../services/scheduleBoardService');
 const { shopWeekLabel } = require('../utils/jobMemoryQuery');
-const { chatTitleFromMessage, jobsMentioned } = require('../utils/scheduleBoard');
+const {
+  chatTitleFromMessage,
+  jobsMentioned,
+  extractTextDrafts,
+  phoneKey,
+} = require('../utils/scheduleBoard');
+const { sendSmsViaTwilio, logOutboundSms, normalizeToE164 } = require('./twilioController');
 
 const DEFAULT_MODEL = 'gpt-4.1-mini';
 const MAX_TOOL_ROUNDS = 2;
@@ -139,6 +146,11 @@ function systemPrompt(project) {
     'Who is next: jobs with an upcoming install date in date order. Then Ready to Schedule jobs, longest waiting first, but anyone who said they are not ready goes after the ones who are. Then Fabrication, Job Prep, and Deposit Pending with what is still open.',
     'The "Shop to-do" flag (floor plans, takeoff, hardware) is the shop\'s own paperwork and ordering. It is never a reason to contact a customer. List it as a shop to-do, not as a reach out.',
     'Before you draft a text or email to a customer, call get_job_details for that job and read their latest texts. Write it from the shop, use their first name if a text shows it, and only mention what the customer said or needs to decide. Never mention floor plans, takeoff, hardware, a checklist, flags, or how long a job has sat.',
+    'When you draft a customer text, wrap it exactly like this so the office can hit Send after they confirm (use the full customer name from the board):',
+    '***DRAFT:Linda August***',
+    'Hi Linda, …',
+    '***END DRAFT***',
+    'You never send the text yourself. Do not invent a phone number. The shop sends from Twilio only after they confirm.',
     'A job needs a reach out when a customer text has no reply, nobody has been in touch for two weeks or more, it is waiting on something with no update, or a promised date is close.',
     'When they ask about a material, part, person, or phrase, also call search_messages and search_job_notes.',
     'For a broad question (what is coming up, who is next, who to call), start with one summary line, then these bold headings in order, skipping empty ones. Each job goes under the first heading that fits:',
@@ -150,7 +162,7 @@ function systemPrompt(project) {
     'Never list the same customer twice in one answer. One "- " bullet per job: the customer name in bold (like **Linda August**), the stage exactly as the board says it, what is going on with where it came from ("texted Dec 12", "note Dec 10"), then "Next:" and the step. When it needs a reach out, the step starts with "Reach out" and says why.',
     'For a narrow question about one customer, person, or material, skip the headings and the summary line. Answer in one to four bullets, each customer once.',
     'For a question about who to reach out to, list only the jobs that need a reach out, most urgent first, and leave the rest out.',
-    'You cannot send texts, emails, or change jobs. Offer drafts and say what to do; only create_task changes anything.',
+    'You cannot send texts, emails, or change jobs yourself. Offer drafts in the DRAFT markers above; only create_task changes anything on your side.',
     'No tables. No job ids.',
     'Use customer names exactly as the tools return them. Never invent a job, a date, or something someone said. If the data does not say, say you do not see it.',
     'Leave out dollar amounts unless they ask about money. Leave out phone numbers unless they ask.',
@@ -189,9 +201,55 @@ function chatPayload(chat) {
       role: message.role,
       content: message.content,
       jobs: (message.jobs || []).map((job) => ({ jobId: String(job.jobId), label: job.label })),
+      drafts: (message.drafts || [])
+        .filter((draft) => draft?.body)
+        .map((draft) => ({
+          id: draft._id ? String(draft._id) : undefined,
+          jobId: draft.jobId ? String(draft.jobId) : null,
+          label: draft.label || 'Customer',
+          body: draft.body,
+          phoneLast4: draft.phoneLast4 || null,
+          hasPhone: Boolean(draft.hasPhone),
+        })),
       createdAt: message.createdAt,
     })),
   };
+}
+
+function phoneFromJob(job) {
+  const customer = job?.customerId && typeof job.customerId === 'object' ? job.customerId : null;
+  const candidates = [
+    customer?.primaryPhone,
+    ...(Array.isArray(customer?.phones) ? customer.phones : []),
+    ...(Array.isArray(customer?.contactPhones) ? customer.contactPhones.map((row) => row?.value) : []),
+    job?.jobContact?.phone,
+  ];
+  return candidates.map((value) => String(value || '').trim()).find(Boolean) || '';
+}
+
+async function enrichDrafts(drafts) {
+  const list = Array.isArray(drafts) ? drafts : [];
+  if (!list.length) return [];
+  const ids = [...new Set(list.map((draft) => draft.jobId).filter(Boolean))];
+  const jobs = ids.length
+    ? await Job.find({ _id: { $in: ids } })
+      .populate('customerId', 'name primaryPhone phones contactPhones')
+      .select('jobContact customerId')
+      .lean()
+    : [];
+  const byId = new Map(jobs.map((job) => [String(job._id), job]));
+  return list.map((draft) => {
+    const job = draft.jobId ? byId.get(String(draft.jobId)) : null;
+    const phone = phoneFromJob(job);
+    const key = phoneKey(phone);
+    return {
+      jobId: draft.jobId || undefined,
+      label: draft.label || job?.customerId?.name || 'Customer',
+      body: draft.body,
+      phoneLast4: key ? key.slice(-4) : undefined,
+      hasPhone: Boolean(key),
+    };
+  });
 }
 
 function projectPayload(project) {
@@ -349,7 +407,13 @@ async function answerAndSave(req, res, chat, text) {
       history: chat.messages.slice(-HISTORY_MESSAGES),
       project,
     });
-    chat.messages.push({ role: 'assistant', content: reply, jobs: jobs.length ? jobs : undefined });
+    const drafts = await enrichDrafts(extractTextDrafts(reply, jobs));
+    chat.messages.push({
+      role: 'assistant',
+      content: reply,
+      jobs: jobs.length ? jobs : undefined,
+      drafts: drafts.length ? drafts : undefined,
+    });
     if (chat.messages.length > MAX_STORED_MESSAGES) {
       chat.messages = chat.messages.slice(-MAX_STORED_MESSAGES);
     }
@@ -357,6 +421,62 @@ async function answerAndSave(req, res, chat, text) {
     return res.json({ chat: chatPayload(chat) });
   } catch (error) {
     return assistantError(res, error);
+  }
+}
+
+async function sendCustomerText(req, res) {
+  if (!canUse(req)) return res.status(403).json({ error: 'Not available on this account.' });
+  const jobId = idOrNull(req.body?.jobId);
+  const message = String(req.body?.message || '').trim().slice(0, 1600);
+  if (!jobId) return res.status(400).json({ error: 'Pick a job for this text.' });
+  if (!message) return res.status(400).json({ error: 'The text is empty.' });
+  try {
+    const job = await Job.findById(jobId)
+      .populate('customerId', 'name primaryPhone phones contactPhones')
+      .select('jobContact customerId title')
+      .lean();
+    if (!job) return res.status(404).json({ error: 'Job not found.' });
+    const rawPhone = phoneFromJob(job);
+    const to = normalizeToE164(rawPhone);
+    if (!to) {
+      return res.status(400).json({
+        error: 'No phone number is on file for this customer. Add one on the job or customer, then try again.',
+      });
+    }
+    const customerId = job.customerId?._id || job.customerId || undefined;
+    const data = await sendSmsViaTwilio({ to, message });
+    try {
+      await logOutboundSms({
+        from: data.from,
+        to: data.to,
+        body: message,
+        twilioSid: data.sid,
+        deliveryStatus: data.status,
+        source: 'adhoc',
+        createdBy: req.user?._id,
+        tenantId: req.user?.tenantId,
+        jobId,
+        customerId,
+        io: req.app.get('io'),
+      });
+    } catch (logError) {
+      console.error('scheduleChat send log:', logError?.message || logError);
+    }
+    const name = job.customerId?.name || job.title || 'customer';
+    const last4 = phoneKey(to)?.slice(-4);
+    return res.json({
+      ok: true,
+      sid: data.sid,
+      to,
+      label: name,
+      phoneLast4: last4 || null,
+    });
+  } catch (error) {
+    console.error('scheduleChat sendCustomerText:', error?.message || error);
+    const status =
+      error?.status ||
+      (/invalid|required|not configured/i.test(String(error?.message)) ? 400 : 500);
+    return res.status(status).json({ error: error?.message || 'Could not send the text.' });
   }
 }
 
@@ -525,5 +645,6 @@ module.exports = {
   deleteChat,
   startChat,
   sendMessage,
+  sendCustomerText,
   runScheduleAssistant,
 };

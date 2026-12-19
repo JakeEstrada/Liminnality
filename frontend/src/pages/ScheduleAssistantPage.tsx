@@ -45,10 +45,12 @@ import {
   Menu as PanelIcon,
   MoreHoriz as MoreIcon,
   OpenInNew as OpenJobIcon,
+  Sms as SmsIcon,
 } from '@mui/icons-material';
 import toast from 'react-hot-toast';
 import ChatText from '../components/scheduleAssistant/ChatText';
 import { openJobOverlay } from '../voice/jobOverlayBus';
+import { stripDraftMarkers } from '../utils/chatMarkdown';
 import {
   chatSummaryOf,
   createScheduleProject,
@@ -58,10 +60,12 @@ import {
   fetchScheduleChats,
   scheduleChatError,
   sendScheduleChatMessage,
+  sendScheduleCustomerText,
   startScheduleChat,
   updateScheduleChat,
   updateScheduleProject,
   type ScheduleChat,
+  type ScheduleChatDraft,
   type ScheduleChatProject,
   type ScheduleChatSummary,
 } from '../utils/scheduleChatApi';
@@ -78,7 +82,14 @@ const SUGGESTIONS = [
 ];
 
 type MenuTarget = { anchor: HTMLElement; chat?: ScheduleChatSummary; project?: ScheduleChatProject };
-type ConfirmState = { title: string; body: string; action: () => Promise<void> };
+type ConfirmState = {
+  title: string;
+  body: string;
+  detail?: string;
+  confirmLabel?: string;
+  confirmColor?: 'error' | 'primary';
+  action: () => Promise<void>;
+};
 
 function byName(a: ScheduleChatProject, b: ScheduleChatProject) {
   return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
@@ -261,6 +272,8 @@ function ConfirmDialog({ state, onClose }: { state: ConfirmState; onClose: () =>
     try {
       await state.action();
       onClose();
+    } catch {
+      // Caller toasts; keep the dialog open so they can cancel or try again.
     } finally {
       setWorking(false);
     }
@@ -272,13 +285,25 @@ function ConfirmDialog({ state, onClose }: { state: ConfirmState; onClose: () =>
         <Typography variant="body2" color="text.secondary">
           {state.body}
         </Typography>
+        {state.detail ? (
+          <Paper variant="outlined" sx={{ mt: 1.5, p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>
+              {state.detail}
+            </Typography>
+          </Paper>
+        ) : null}
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose} disabled={working}>
           Cancel
         </Button>
-        <Button color="error" variant="contained" onClick={() => void run()} disabled={working}>
-          Delete
+        <Button
+          color={state.confirmColor || 'error'}
+          variant="contained"
+          onClick={() => void run()}
+          disabled={working}
+        >
+          {working ? <CircularProgress size={18} color="inherit" /> : (state.confirmLabel || 'Delete')}
         </Button>
       </DialogActions>
     </Dialog>
@@ -306,6 +331,7 @@ export default function ScheduleAssistantPage() {
   const [renameTarget, setRenameTarget] = useState<ScheduleChatSummary | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [copiedId, setCopiedId] = useState('');
+  const [sentDraftKeys, setSentDraftKeys] = useState<string[]>([]);
 
   const view = chatParam ? `chat:${chatParam}` : `project:${projectParam}`;
   const viewRef = useRef(view);
@@ -445,11 +471,51 @@ export default function ScheduleAssistantPage() {
     }
   };
 
+  const draftKey = (messageId: string, draft: ScheduleChatDraft, index: number) =>
+    draft.id || `${messageId}:${draft.jobId || 'none'}:${index}`;
+
+  const askSendDraft = (draft: ScheduleChatDraft, key: string) => {
+    if (!draft.jobId) {
+      toast.error('This draft is not linked to a job, so it cannot be sent from here.');
+      return;
+    }
+    if (!draft.hasPhone) {
+      toast.error('No phone number is on file for this customer.');
+      return;
+    }
+    const where = draft.phoneLast4
+      ? `${draft.label} (number ending in ${draft.phoneLast4})`
+      : draft.label;
+    setConfirm({
+      title: 'Send this text?',
+      body: `This sends the draft to ${where} over Twilio. Are you sure?`,
+      detail: draft.body,
+      confirmLabel: 'Yes, send',
+      confirmColor: 'primary',
+      action: async () => {
+        try {
+          const result = await sendScheduleCustomerText(draft.jobId!, draft.body);
+          setSentDraftKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+          toast.success(
+            result.phoneLast4
+              ? `Text sent to ${result.label || draft.label} (···${result.phoneLast4})`
+              : `Text sent to ${result.label || draft.label}`,
+          );
+        } catch (error) {
+          toast.error(scheduleChatError(error, 'Could not send the text.'));
+          throw error;
+        }
+      },
+    });
+  };
+
   const askDeleteChat = (target: ScheduleChatSummary) => {
     closeMenu();
     setConfirm({
       title: 'Delete chat?',
       body: `"${target.title}" will be deleted for good.`,
+      confirmLabel: 'Delete',
+      confirmColor: 'error',
       action: async () => {
         try {
           await deleteScheduleChat(target.id);
@@ -742,7 +808,54 @@ export default function ScheduleAssistantPage() {
                 </Box>
               ) : (
                 <Box key={message.id} sx={{ mb: 3.5 }}>
-                  <ChatText text={message.content} />
+                  <ChatText text={message.drafts?.length ? stripDraftMarkers(message.content) : message.content} />
+                  {message.drafts?.length ? (
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25, mt: 1.75 }}>
+                      {message.drafts.map((draft, index) => {
+                        const key = draftKey(message.id, draft, index);
+                        const sent = sentDraftKeys.includes(key);
+                        return (
+                          <Paper
+                            key={key}
+                            variant="outlined"
+                            sx={{ p: 1.5, borderRadius: 2, bgcolor: alpha(theme.palette.primary.main, 0.04) }}
+                          >
+                            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                              Text draft · {draft.label}
+                              {draft.phoneLast4 ? ` · ···${draft.phoneLast4}` : ''}
+                            </Typography>
+                            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mt: 0.75, mb: 1.25 }}>
+                              {draft.body}
+                            </Typography>
+                            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
+                              <Button
+                                size="small"
+                                variant="contained"
+                                startIcon={<SmsIcon fontSize="small" />}
+                                disabled={sent || !draft.jobId || !draft.hasPhone}
+                                onClick={() => askSendDraft(draft, key)}
+                              >
+                                {sent ? 'Sent' : 'Send text'}
+                              </Button>
+                              {draft.jobId ? (
+                                <Button
+                                  size="small"
+                                  onClick={() => openJobOverlay({ jobId: draft.jobId!, tab: 'messages' })}
+                                >
+                                  Open messages
+                                </Button>
+                              ) : null}
+                              {!draft.hasPhone && draft.jobId ? (
+                                <Typography variant="caption" color="text.secondary">
+                                  Add a phone on the job or customer first
+                                </Typography>
+                              ) : null}
+                            </Box>
+                          </Paper>
+                        );
+                      })}
+                    </Box>
+                  ) : null}
                   {message.jobs?.length ? (
                     <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mt: 1.5 }}>
                       {message.jobs.map((job) => (

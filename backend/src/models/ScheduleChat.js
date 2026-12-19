@@ -9,11 +9,23 @@ const jobRefSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const draftSchema = new mongoose.Schema(
+  {
+    jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job' },
+    label: { type: String, trim: true, maxlength: 120 },
+    body: { type: String, trim: true, maxlength: 1600 },
+    phoneLast4: { type: String, trim: true, maxlength: 4 },
+    hasPhone: { type: Boolean },
+  },
+  { _id: true },
+);
+
 const messageSchema = new mongoose.Schema(
   {
     role: { type: String, enum: ['user', 'assistant'], required: true },
     content: { type: String, required: true, maxlength: 12000 },
     jobs: { type: [jobRefSchema], default: undefined },
+    drafts: { type: [draftSchema], default: undefined },
     createdAt: { type: Date, default: Date.now },
   },
   { _id: true },

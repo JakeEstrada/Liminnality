@@ -5,6 +5,18 @@ export type ChatBlock =
 
 export type InlinePart = { text: string; bold: boolean };
 
+function draftBlockRegex() {
+  return /\*\*\*DRAFT:\s*([^*\n]+?)\s*\*\*\*\s*\r?\n([\s\S]*?)\r?\n\*\*\*END DRAFT\*\*\*/gi;
+}
+
+/** Hide draft markers when the Send card is shown under the reply. */
+export function stripDraftMarkers(source: string) {
+  return String(source || '')
+    .replace(draftBlockRegex(), '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /** The small slice of markdown the assistant writes: headings, bold, and bullet or numbered lists. */
 export function parseChatBlocks(source: string): ChatBlock[] {
   const blocks: ChatBlock[] = [];

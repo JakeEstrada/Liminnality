@@ -2051,6 +2051,8 @@ module.exports = {
   startSmsScheduler,
   sendSmsViaTwilio,
   sendResolvedEmployeeSms,
+  logOutboundSms,
+  normalizeToE164,
   twilioMediaDownload,
   sendSmsAdhoc,
   scheduleSmsAdhoc,
