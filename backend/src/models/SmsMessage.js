@@ -35,6 +35,10 @@ const smsMessageSchema = new mongoose.Schema(
       trim: true,
       index: true,
     },
+    /** Set once a clock-in / miles / reject reply has been claimed for this inbound text. */
+    smsPunchHandledAt: {
+      type: Date,
+    },
     deliveryStatus: {
       type: String,
       trim: true,

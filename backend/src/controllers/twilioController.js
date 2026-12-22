@@ -13,6 +13,7 @@ const { ensureDefaultTenant, ensureTenantBySlug } = require('../utils/tenantServ
 const { runWithTenantContext } = require('../middleware/tenantContext');
 const { publishSmsInboundCreated } = require('../services/eventBus');
 const { tryRecordSmsPunch, findActivePhoneByFrom } = require('./rfidController');
+const { parseSmsShopText } = require('../utils/smsShopText');
 const RfidPhone = require('../models/RfidPhone');
 const { preferredShopTenantId, pickPreferredTenantId } = require('../utils/shopTenant');
 const { openStoredSmsMedia, storeSmsMediaBuffer } = require('../utils/smsMediaStore');
@@ -550,6 +551,46 @@ async function logInboundSms({ from, to, body, twilioSid, io, mediaItems }) {
   return { doc, created };
 }
 
+/**
+ * Claim one shop-text reply per inbound Twilio SID.
+ * Webhook and the 10-second poll both see the same message; reject/miles replies
+ * are not stored as punches, so without this claim the poll texts the employee again.
+ */
+async function claimSmsPunchHandle(twilioSid) {
+  const sid = String(twilioSid || '').trim();
+  if (!sid) return true;
+  const claimed = await SmsMessage.findOneAndUpdate(
+    {
+      twilioSid: sid,
+      $or: [{ smsPunchHandledAt: { $exists: false } }, { smsPunchHandledAt: null }],
+    },
+    { $set: { smsPunchHandledAt: new Date() } },
+    { new: false },
+  ).setOptions({ bypassTenant: true });
+  if (claimed) return true;
+  const existing = await SmsMessage.findOne({ twilioSid: sid })
+    .setOptions({ bypassTenant: true })
+    .select('_id')
+    .lean();
+  return !existing;
+}
+
+async function shopReplyAlreadySent(from, confirmation) {
+  const to = normalizeToE164(from) || String(from || '').trim();
+  const body = String(confirmation || '').trim();
+  if (!to || !body) return false;
+  const existing = await SmsMessage.findOne({
+    direction: 'outbound',
+    to,
+    body,
+    createdAt: { $gte: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+  })
+    .setOptions({ bypassTenant: true })
+    .select('_id')
+    .lean();
+  return Boolean(existing);
+}
+
 async function logOutboundSms({
   from,
   to,
@@ -628,8 +669,10 @@ async function inboundSms(req, res) {
 
     let confirmation = '';
     try {
-      const punch = await tryRecordSmsPunch({ from, body, io: req.app.get('io') });
-      confirmation = String(punch?.confirmation || '').trim();
+      if (parseSmsShopText(body) && (await claimSmsPunchHandle(messageSid))) {
+        const punch = await tryRecordSmsPunch({ from, body, io: req.app.get('io') });
+        confirmation = String(punch?.confirmation || '').trim();
+      }
     } catch (punchError) {
       console.error('Failed to record SMS punch:', punchError?.message || punchError);
     }
@@ -840,6 +883,8 @@ async function pullInboundFromTwilio({ preferredTenantId, limit = 100, io } = {}
     const recentEnough = result.created || (Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= 2 * 60 * 60 * 1000);
     if (!recentEnough) continue;
     try {
+      if (!parseSmsShopText(row.body)) continue;
+      if (!(await claimSmsPunchHandle(row.sid))) continue;
       const punch = await tryRecordSmsPunch({
         from: row.from,
         body: row.body,
@@ -848,6 +893,7 @@ async function pullInboundFromTwilio({ preferredTenantId, limit = 100, io } = {}
         scannedAt,
       });
       if (!punch?.confirmation) continue;
+      if (await shopReplyAlreadySent(row.from, punch.confirmation)) continue;
       console.log('[SMS punch] recorded', punch.scan?.displayName || row.from, row.body || '(blank)');
       try {
         const sent = await sendSmsViaTwilio({ to: row.from, message: punch.confirmation });
