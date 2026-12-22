@@ -40,6 +40,18 @@ test('a time that is still impossible is not punched', () => {
   assert.equal(parseSmsShopText('see you at 2'), null);
 });
 
+test('a clock-out can carry a no-lunch note', () => {
+  assert.deepEqual(parseSmsShopText('Out no lunch'), { type: 'punch', kind: 'out' });
+  const timed = parseSmsShopText('Out 2:30 and no lunch');
+  assert.equal(timed.type, 'punch');
+  assert.equal(timed.kind, 'out');
+  assert.equal(timed.hour, 14);
+  assert.equal(timed.minute, 30);
+  const compact = parseSmsShopText('Out 230');
+  assert.equal(compact.hour, 14);
+  assert.equal(compact.minute, 30);
+});
+
 test('miles text is the number for the day', () => {
   assert.deepEqual(parseSmsShopText('Miles: 102'), { type: 'miles', miles: '102' });
   assert.deepEqual(parseSmsShopText('miles 12.5'), { type: 'miles', miles: '12.5' });

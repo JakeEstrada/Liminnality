@@ -122,7 +122,8 @@ function parseSmsShopText(raw) {
   const clock = lower.match(/^(in|out)(?=$|[\s:.\-(])([\s\S]*)$/);
   if (!clock) return null;
   const kind = clock[1];
-  const rest = clock[2].trim();
+  // Crew often clocks out with a lunch note: "out no lunch", "out 2:30 and no lunch".
+  const rest = clock[2].replace(/\b(?:and\s+)?no\s+lunch\b/g, ' ').replace(/\s+/g, ' ').trim();
   if (!rest) return { type: 'punch', kind };
   const time = parseClockTime(rest, kind);
   if (!time) {
