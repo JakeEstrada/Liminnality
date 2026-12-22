@@ -18,6 +18,7 @@ const {
   stageEnteredAt,
   scheduleFlags,
 } = require('../utils/scheduleBoard');
+const { deriveShopItems, boardShopItems } = require('../utils/shopItems');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOOKBACK_DAYS = 90;
@@ -191,7 +192,7 @@ async function buildScheduleBoard({ includeSales = false, now = new Date() } = {
   })
     .populate('customerId', 'name primaryPhone phones contactPhones address')
     .select(
-      'title description stage customerId jobAddress jobContact schedule notes floorPlansComplete takeoffComplete hardwareReady paymentSchedule.items.dueType paymentSchedule.items.label paymentSchedule.items.status updatedAt createdAt',
+      'title description stage customerId jobAddress jobContact schedule notes shopItems floorPlansComplete takeoffComplete hardwareReady paymentSchedule.items.dueType paymentSchedule.items.label paymentSchedule.items.status updatedAt createdAt',
     )
     .lean();
 
@@ -252,6 +253,14 @@ async function buildScheduleBoard({ includeSales = false, now = new Date() } = {
     const enteredAt = stageEnteredAt(job);
     const customerName = job.customerId?.name || '';
     const title = String(job.title || '').trim();
+    const shopSource = Array.isArray(job.shopItems) && job.shopItems.length
+      ? job.shopItems
+      : deriveShopItems(job.notes || []);
+    const shop = boardShopItems(shopSource);
+    const flags = scheduleFlags({ job, lastInboundAt, lastOutboundAt, lastTouchAt, hasDate, now });
+    shop.filter((item) => item.status === 'need').forEach((item) => {
+      flags.push(`Shop: still need ${item.item}`);
+    });
 
     const jobAppointments = appointments.filter(
       (row) => String(row.jobId || '') === String(job._id) || (customerId && String(row.customerId || '') === customerId),
@@ -271,7 +280,8 @@ async function buildScheduleBoard({ includeSales = false, now = new Date() } = {
       startMs: start && start >= today ? start.getTime() : null,
       crew: crew.length ? crew : undefined,
       crewNotes: clip(job.schedule?.crewNotes, 240) || undefined,
-      flags: scheduleFlags({ job, lastInboundAt, lastOutboundAt, lastTouchAt, hasDate, now }),
+      shop: shop.length ? shop : undefined,
+      flags,
       notes: notes.slice(0, NOTES_PER_JOB).map((note) => ({
         date: shopDay(note.createdAt),
         by: note.createdByName || undefined,
@@ -325,7 +335,7 @@ async function buildScheduleBoard({ includeSales = false, now = new Date() } = {
     })),
     recentTextsNotOnABoardJob: unmatchedTexts,
     hint:
-      'Jobs are ordered closest to install first. dateStatus says whether the install date is upcoming, in progress, or past. Read notes and texts for ready dates, things they are waiting on, and promises. Use each line\'s date to place "next week".',
+      'Jobs are ordered closest to install first. dateStatus says whether the install date is upcoming, in progress, or past. shop[] is the fab checklist (need / ordered / received) from shop notes — use it for "whose balusters are we waiting to order" and similar. Read notes and texts for ready dates, waiting-on, and promises. Use each line\'s date to place "next week".',
   };
 }
 

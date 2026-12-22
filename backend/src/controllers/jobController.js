@@ -25,6 +25,7 @@ const { looksLikeWorksheetNote } = require('../utils/jobSimilarity');
 const { scheduleJobFingerprint, removeJobFingerprint } = require('../services/jobFingerprint');
 const { removeJobMemory } = require('../services/jobMemory');
 const { commitStageChange, parseExpectedStageVersion } = require('../services/stageChange');
+const { deriveShopItems, shopItemsEqual } = require('../utils/shopItems');
 
 /** Jobs manually restored from archive are exempt from auto-dead-estimate for this many days */
 const RESTORE_FROM_ARCHIVE_GRACE_DAYS = 30;
@@ -202,6 +203,7 @@ async function createJob(req, res) {
           };
         })
         .filter(Boolean);
+      jobData.shopItems = deriveShopItems(jobData.notes);
     }
     
     const job = new Job(jobData);
@@ -470,6 +472,14 @@ async function updateJob(req, res) {
     }
     if (jobUpdateData.commissionLog !== undefined) {
       job.markModified('commissionLog');
+    }
+    // Shop / fab checklist follows human notes (need → ordered → received).
+    if (notesToAdd.length || notesToUpdate.length || jobUpdateData.notes !== undefined) {
+      const nextShop = deriveShopItems(job.notes || []);
+      if (!shopItemsEqual(job.shopItems, nextShop)) {
+        job.shopItems = nextShop;
+        job.markModified('shopItems');
+      }
     }
     await job.save();
     if (!manualCoords) void syncJobGeo(job).catch(() => {});

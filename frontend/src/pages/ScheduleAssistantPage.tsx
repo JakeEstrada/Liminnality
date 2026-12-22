@@ -1,6 +1,6 @@
 /**
- * ScheduleAssistantPage — Chat about the schedule: what is coming up, who is next, who is waiting, who to call.
- * Chats and projects are saved per user. Answers read job notes, customer and crew texts, tasks, and the calendar.
+ * ScheduleAssistantPage — Liminnality Assistant: schedule, fab/shop ordering, notes, texts, who to call.
+ * Chats and projects are saved per user. Answers read the operations board (jobs, shop checklist, notes, texts).
  * API: /schedule-chat
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -77,6 +77,7 @@ const SUGGESTIONS = [
   "What's coming up?",
   'Who is next on the schedule?',
   'Who should I reach out to?',
+  'Whose balusters are we waiting to order?',
   'Who is waiting on materials?',
   'Who said they are ready?',
 ];
@@ -660,7 +661,7 @@ export default function ScheduleAssistantPage() {
     </Box>
   );
 
-  const headerTitle = chatParam ? chat?.title || 'Chat' : activeProject ? activeProject.name : 'Schedule Assistant';
+  const headerTitle = chatParam ? chat?.title || 'Chat' : activeProject ? activeProject.name : 'Liminnality Assistant';
   const showIntro = !chatParam && !pendingHere;
 
   return (
@@ -749,7 +750,7 @@ export default function ScheduleAssistantPage() {
                   {activeProject ? activeProject.name : "What's coming up?"}
                 </Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 1, maxWidth: 520, mx: 'auto' }}>
-                  Ask about the schedule. Answers come from job notes, customer and crew texts, open tasks, and the calendar.
+                  Ask about the schedule, fab ordering, or who to call. Answers come from jobs, the shop checklist, notes, texts, and the calendar.
                 </Typography>
                 {activeProject?.instructions ? (
                   <Paper variant="outlined" sx={{ mt: 2.5, p: 2, textAlign: 'left', borderRadius: 2 }}>
@@ -947,12 +948,12 @@ export default function ScheduleAssistantPage() {
                   void send(input);
                 }
               }}
-              placeholder={activeProject ? `Ask about ${activeProject.name}` : 'Ask about the schedule'}
+              placeholder={activeProject ? `Ask about ${activeProject.name}` : 'Ask Liminnality Assistant'}
               multiline
               maxRows={8}
               fullWidth
               sx={{ py: 0.75 }}
-              inputProps={{ 'aria-label': 'Message the schedule assistant', maxLength: 4000 }}
+              inputProps={{ 'aria-label': 'Message Liminnality Assistant', maxLength: 4000 }}
             />
             <IconButton
               aria-label="Send"

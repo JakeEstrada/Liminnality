@@ -20,7 +20,7 @@ export const NAV_VISIBILITY_ITEMS: NavVisibilityItem[] = [
   { path: '/bills', label: 'Bills', group: 'Finance', superAdminOnly: true },
   { path: '/payroll', label: 'Payroll', group: 'Finance' },
   { path: '/commission-logs', label: 'Commission Logs', group: 'Finance' },
-  { path: '/schedule-assistant', label: 'Schedule Assistant', group: 'Operations' },
+  { path: '/schedule-assistant', label: 'Liminnality Assistant', group: 'Operations' },
   { path: '/takeoff-sheet', label: 'Take Off Sheet', group: 'Operations' },
   { path: '/vendors', label: 'Vendors', group: 'Operations' },
   { path: '/users', label: 'Users', group: 'Operations', superAdminOnly: true },

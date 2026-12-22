@@ -66,7 +66,7 @@ const financeItems = [
 ];
 
 const operationsItems = [
-  { text: 'Schedule Assistant', icon: <ScheduleAssistantIcon />, path: '/schedule-assistant' },
+  { text: 'Liminnality Assistant', icon: <ScheduleAssistantIcon />, path: '/schedule-assistant' },
   { text: 'Take Off Sheet', icon: <TakeoffIcon />, path: '/takeoff-sheet' },
   { text: 'Vendors', icon: <StoreIcon />, path: '/vendors' },
   { text: 'Users', icon: <UsersIcon />, path: '/users', superAdminOnly: true },

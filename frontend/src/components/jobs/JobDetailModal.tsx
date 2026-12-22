@@ -2302,6 +2302,27 @@ function JobDetailModal({
 
         {activeTab === JOB_MODAL_TAB.notes && (
           <Box>
+            {Array.isArray(job.shopItems) && job.shopItems.length > 0 ? (
+              <Paper variant="outlined" sx={{ p: 1.5, mb: 2, borderRadius: 2 }}>
+                <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, display: 'block', mb: 0.75 }}>
+                  Shop / fab checklist
+                </Typography>
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                  {job.shopItems.map((item) => (
+                    <Chip
+                      key={`${item.key}-${item.status}`}
+                      size="small"
+                      label={`${item.label || item.key}: ${item.status}`}
+                      color={item.status === 'need' ? 'warning' : item.status === 'ordered' ? 'info' : 'success'}
+                      variant={item.status === 'need' ? 'filled' : 'outlined'}
+                    />
+                  ))}
+                </Box>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+                  Updated from notes — e.g. “Need to order balusters” opens an item; “Baluster order complete” marks it ordered.
+                </Typography>
+              </Paper>
+            ) : null}
             <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, mb: 2, flexWrap: 'wrap' }}>
               <Button
                 variant="outlined"

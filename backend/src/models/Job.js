@@ -188,6 +188,17 @@ const jobSchema = new mongoose.Schema({
     default: false,
   },
 
+  /**
+   * Shop / fab checklist derived from notes (and editable later).
+   * status: need → ordered → received.
+   */
+  shopItems: [{
+    key: { type: String, trim: true, maxlength: 40 },
+    label: { type: String, trim: true, maxlength: 80 },
+    status: { type: String, enum: ['need', 'ordered', 'received'], default: 'need' },
+    updatedAt: { type: Date },
+  }],
+
   // Takeoff/job prep details
   takeoff: {
     completedAt: Date,
