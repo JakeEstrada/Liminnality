@@ -1,3 +1,4 @@
+import { flightCorners } from '@paarth/floor-plan-engine';
 import type { PlanObject, Point } from '@paarth/floor-plan-engine';
 
 export const BLANK_SHEET = {
@@ -345,6 +346,7 @@ export function objectEdges(obj: PlanObject, scale: number): Edge[] {
     return edges;
   };
   if (obj.type === 'rect') return chain(rectCorners(obj, scale), true);
+  if (obj.type === 'flight') return chain(flightCorners(obj, scale), true);
   if (obj.type === 'group') return (obj.children || []).flatMap((child) => objectEdges(child, scale));
   if ((obj.type === 'shape' || obj.type === 'landing') && obj.points && obj.points.length > 2) {
     return chain(obj.points, true);
@@ -358,6 +360,7 @@ export function objectEdges(obj: PlanObject, scale: number): Edge[] {
 
 function lineCorners(obj: PlanObject, scale: number): Point[] {
   if (obj.type === 'rect') return rectCorners(obj, scale);
+  if (obj.type === 'flight') return flightCorners(obj, scale);
   if (obj.type === 'group') return (obj.children || []).flatMap((child) => lineCorners(child, scale));
   if (isArc(obj)) {
     const points = obj.points!;
@@ -1141,6 +1144,229 @@ export function closeLineQuad(
     }
   });
   return best;
+}
+
+/** Closed outlines that already cover paper, so a loop inside one is not filled twice. */
+function solidOutlines(obj: PlanObject, scale: number): Point[][] {
+  if (obj.type === 'rect') return [rectCorners(obj, scale)];
+  if (obj.type === 'flight') return [flightCorners(obj, scale)];
+  if (obj.type === 'group') return (obj.children || []).flatMap((child) => solidOutlines(child, scale));
+  if ((obj.type === 'shape' || obj.type === 'landing') && (obj.points?.length || 0) > 2) return [obj.points!];
+  return [];
+}
+
+function insidePolygon(pt: Point, points: Point[]) {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i, i += 1) {
+    const a = points[i];
+    const b = points[j];
+    if (a.y > pt.y !== b.y > pt.y && pt.x < ((b.x - a.x) * (pt.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+/** A point well inside a polygon, including an L or U where the average of the corners can fall outside. */
+function interiorPoint(points: Point[]): Point | null {
+  const levels = [...new Set(points.map((point) => point.y))].sort((a, b) => a - b);
+  let y = 0;
+  let tallest = 0;
+  for (let index = 1; index < levels.length; index += 1) {
+    const gap = levels[index] - levels[index - 1];
+    if (gap > tallest) {
+      tallest = gap;
+      y = (levels[index] + levels[index - 1]) / 2;
+    }
+  }
+  if (!(tallest > 0)) return null;
+  const xs: number[] = [];
+  points.forEach((a, index) => {
+    const b = points[(index + 1) % points.length];
+    if (a.y > y !== b.y > y) xs.push(a.x + ((y - a.y) / (b.y - a.y)) * (b.x - a.x));
+  });
+  xs.sort((a, b) => a - b);
+  let best: Point | null = null;
+  let widest = 0;
+  for (let index = 0; index + 1 < xs.length; index += 2) {
+    const width = xs[index + 1] - xs[index];
+    if (width > widest) {
+      widest = width;
+      best = { x: (xs[index] + xs[index + 1]) / 2, y };
+    }
+  }
+  return best;
+}
+
+/** Drop points that sit on a straight run, so a side made of several stair edges is one side. */
+function dropStraightPoints(points: Point[]) {
+  const kept = points.slice();
+  for (let index = 0; index < kept.length && kept.length > 3;) {
+    const before = kept[(index + kept.length - 1) % kept.length];
+    const after = kept[(index + 1) % kept.length];
+    if (projectToSegment(kept[index], before, after).d < 0.25) kept.splice(index, 1);
+    else index += 1;
+  }
+  return kept;
+}
+
+/**
+ * Areas a new line closes off using edges that are already on the drawing: the
+ * side of a landing, a tread, a stair, or another line it touches partway along.
+ * Every edge is split where another one meets it, then the area on each side of
+ * the new line is traced. Areas that are already solid are left alone.
+ */
+export function closeAgainstShapes(
+  objects: PlanObject[],
+  newId: string,
+  scale: number,
+  eps = 1.5,
+): { removeIds: string[]; shapes: Point[][] } | null {
+  const isLine = (obj: PlanObject) => (
+    obj.type === 'wall' && (obj.name === 'Line' || !obj.name) && !obj.mountingEdges?.length && obj.points?.length === 2
+  );
+  const fresh = objects.find((obj) => obj.id === newId);
+  if (!fresh || !isLine(fresh)) return null;
+
+  // Shapes go first so their exact corners win when a line end is merged into one.
+  const sources = [...objects.filter((obj) => !isLine(obj)), ...objects.filter(isLine)];
+  const segments = sources
+    .filter((obj) => obj.type !== 'mountEdge')
+    .flatMap((obj) => objectEdges(obj, scale).map((edge) => ({ ...edge, lineId: isLine(obj) ? obj.id : '' })))
+    .filter((edge) => Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y) > 0.01);
+
+  // A line that stops just short of a shape is pulled onto it: a corner first, then the edge.
+  const borders = segments.filter((edge) => !edge.lineId);
+  const seat = (end: Point): Point => {
+    const corner = nearestPoint(end, borders.flatMap((edge) => [edge.a, edge.b]), eps);
+    if (corner) return corner.point;
+    const spots = borders.map((edge) => projectToSegment(end, edge.a, edge.b));
+    return nearestPoint(end, spots, eps)?.point || end;
+  };
+  segments.forEach((edge) => {
+    if (!edge.lineId) return;
+    edge.a = seat(edge.a);
+    edge.b = seat(edge.b);
+  });
+
+  const nodes: Point[] = [];
+  const cells = new Map<string, number[]>();
+  const nodeAt = (point: Point) => {
+    const col = Math.floor(point.x / eps);
+    const row = Math.floor(point.y / eps);
+    let found = -1;
+    let gap = eps;
+    for (let i = col - 1; i <= col + 1; i += 1) {
+      for (let j = row - 1; j <= row + 1; j += 1) {
+        (cells.get(`${i}:${j}`) || []).forEach((index) => {
+          const distance = Math.hypot(nodes[index].x - point.x, nodes[index].y - point.y);
+          if (distance <= gap) {
+            gap = distance;
+            found = index;
+          }
+        });
+      }
+    }
+    if (found >= 0) return found;
+    nodes.push({ x: point.x, y: point.y });
+    const key = `${col}:${row}`;
+    cells.set(key, [...(cells.get(key) || []), nodes.length - 1]);
+    return nodes.length - 1;
+  };
+  segments.forEach((edge) => {
+    nodeAt(edge.a);
+    nodeAt(edge.b);
+  });
+
+  const links = new Map<number, Set<number>>();
+  const lineSteps = new Map<string, Array<[number, number]>>();
+  segments.forEach((edge, index) => {
+    const stops: Point[] = [edge.a, edge.b];
+    segments.forEach((other, otherIndex) => {
+      if (otherIndex === index) return;
+      if (Math.max(other.a.x, other.b.x) < Math.min(edge.a.x, edge.b.x) - eps) return;
+      if (Math.min(other.a.x, other.b.x) > Math.max(edge.a.x, edge.b.x) + eps) return;
+      if (Math.max(other.a.y, other.b.y) < Math.min(edge.a.y, edge.b.y) - eps) return;
+      if (Math.min(other.a.y, other.b.y) > Math.max(edge.a.y, edge.b.y) + eps) return;
+      [other.a, other.b].forEach((end) => {
+        if (projectToSegment(end, edge.a, edge.b).d <= eps) stops.push(end);
+      });
+      const cross = segmentIntersection(edge.a, edge.b, other.a, other.b);
+      if (cross) stops.push(cross);
+    });
+    const dx = edge.b.x - edge.a.x;
+    const dy = edge.b.y - edge.a.y;
+    const along = (point: Point) => (point.x - edge.a.x) * dx + (point.y - edge.a.y) * dy;
+    const path = [...new Set(stops.map(nodeAt))].sort((a, b) => along(nodes[a]) - along(nodes[b]));
+    for (let step = 1; step < path.length; step += 1) {
+      const from = path[step - 1];
+      const to = path[step];
+      links.set(from, (links.get(from) || new Set<number>()).add(to));
+      links.set(to, (links.get(to) || new Set<number>()).add(from));
+      if (edge.lineId) lineSteps.set(edge.lineId, [...(lineSteps.get(edge.lineId) || []), [from, to]]);
+    }
+  });
+
+  // Loose ends cannot be part of an outline.
+  const loose = [...links.keys()].filter((node) => links.get(node)!.size < 2);
+  while (loose.length) {
+    const node = loose.pop()!;
+    (links.get(node) || new Set<number>()).forEach((next) => {
+      const back = links.get(next);
+      back?.delete(node);
+      if (back?.size === 1) loose.push(next);
+    });
+    links.delete(node);
+  }
+
+  const around = new Map<number, number[]>();
+  const turn = (at: number, from: number) => {
+    if (!around.has(at)) {
+      const angle = (to: number) => Math.atan2(nodes[to].y - nodes[at].y, nodes[to].x - nodes[at].x);
+      around.set(at, [...(links.get(at) || [])].sort((a, b) => angle(a) - angle(b)));
+    }
+    const list = around.get(at)!;
+    return list[(list.indexOf(from) + list.length - 1) % list.length];
+  };
+
+  const solids = objects.flatMap((obj) => solidOutlines(obj, scale));
+  const walked = new Set<string>();
+  const shapes: Point[][] = [];
+  const outlineSteps = new Set<string>();
+  (lineSteps.get(newId) || []).flatMap(([a, b]) => [[a, b], [b, a]]).forEach(([first, second]) => {
+    if (!links.get(first)?.has(second) || walked.has(`${first}>${second}`)) return;
+    const ring: number[] = [];
+    let from = first;
+    let to = second;
+    do {
+      walked.add(`${from}>${to}`);
+      ring.push(from);
+      const next = turn(to, from);
+      from = to;
+      to = next;
+    } while ((from !== first || to !== second) && ring.length < 5000);
+    if (new Set(ring).size !== ring.length) return;
+    const points = ring.map((node) => ({ ...nodes[node] }));
+    // The outside of the drawing is traced the other way round, so its area is negative.
+    const signed = points.reduce((sum, point, index) => {
+      const next = points[(index + 1) % points.length];
+      return sum + point.x * next.y - next.x * point.y;
+    }, 0) / 2;
+    if (signed <= eps * eps) return;
+    const middle = interiorPoint(points);
+    if (!middle || solids.some((outline) => insidePolygon(middle, outline))) return;
+    shapes.push(dropStraightPoints(points));
+    ring.forEach((node, index) => {
+      const next = ring[(index + 1) % ring.length];
+      outlineSteps.add(`${node}>${next}`);
+      outlineSteps.add(`${next}>${node}`);
+    });
+  });
+  if (!shapes.length) return null;
+
+  // A line that runs past the new shape, such as a long stringer, stays on the drawing.
+  const removeIds = [...lineSteps.entries()]
+    .filter(([, steps]) => steps.every(([a, b]) => outlineSteps.has(`${a}>${b}`)))
+    .map(([id]) => id);
+  return { removeIds, shapes };
 }
 
 /** An axis-aligned closed quad is stored as a rectangle so it can be resized like one. */

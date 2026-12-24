@@ -76,6 +76,7 @@ import {
   objectVertices,
   parseArrayCount,
   parseDegrees,
+  closeAgainstShapes,
   closeLineQuad,
   parseInchPair,
   quadToRect,
@@ -2032,39 +2033,40 @@ export default function FloorPlanWorkspace({
       mountingEdges: [],
     };
     const split = applyLineSplits([...objectsRef.current, line], start, end, drawScale, uid);
-    const closed = closeLineQuad(
-      split.objects,
-      line.id,
-      Math.max(2, drawScale * 0.45),
-      [...lineChainRef.current, line.id],
-    );
+    const reach = Math.max(2, drawScale * 0.45);
+    const loop = closeLineQuad(split.objects, line.id, reach, [...lineChainRef.current, line.id]);
+    const closed = loop
+      ? { removeIds: loop.removeIds, shapes: [loop.points] }
+      : closeAgainstShapes(split.objects, line.id, drawScale, reach);
     const fill = paint === 'none' ? 'none' : (paint || '#ffffff');
     if (closed) {
-      const rect = quadToRect(closed.points, drawScale);
-      const shape: PlanObject = rect
-        ? {
-          id: uid(),
-          type: 'rect',
-          name: 'Shape',
-          x: rect.x,
-          y: rect.y,
-          wIn: rect.wIn,
-          dIn: rect.dIn,
-          rotation: 0,
-          fill,
-        }
-        : {
-          id: uid(),
-          type: 'shape',
-          name: 'Shape',
-          points: closed.points,
-          fill,
-        };
+      const shapes = closed.shapes.map((points): PlanObject => {
+        const rect = quadToRect(points, drawScale);
+        return rect
+          ? {
+            id: uid(),
+            type: 'rect',
+            name: 'Shape',
+            x: rect.x,
+            y: rect.y,
+            wIn: rect.wIn,
+            dIn: rect.dIn,
+            rotation: 0,
+            fill,
+          }
+          : {
+            id: uid(),
+            type: 'shape',
+            name: 'Shape',
+            points,
+            fill,
+          };
+      });
       const next = split.objects.filter((obj) => !closed.removeIds.includes(obj.id));
-      next.push(shape);
+      next.push(...shapes);
       mutate(next);
-      setSelectedId(shape.id);
-      setHighlight([shape.id]);
+      setSelectedId(shapes[0].id);
+      setHighlight(shapes.map((shape) => shape.id));
       setLineStart(null);
       setLinePreview(null);
       lineOriginRef.current = null;

@@ -11,6 +11,7 @@ import {
   railHardwareLines,
   railKindFromGeometry,
   railStyle,
+  closeAgainstShapes,
   closeLineQuad,
   entityAreaSqIn,
   formatArea,
@@ -118,6 +119,81 @@ describe('closeLineQuad', () => {
       line('f', { x: 0, y: 50 }, { x: 0, y: 0 }),
     ];
     expect(closeLineQuad(objects, 'f', 1)?.points).toHaveLength(6);
+  });
+});
+
+describe('closeAgainstShapes', () => {
+  // A 7' x 4' landing with 48" x 10" treads running down from the right side of it.
+  const landing = rect({ id: 'landing', x: 0, y: 0, wIn: 84, dIn: 48 });
+  const treads = [0, 1, 2, 3].map((index) => rect({ id: `t${index}`, x: 90, y: 120 + index * 25, wIn: 48, dIn: 10 }));
+  const box = (points: Point[]) => quadToRect(points, scale);
+
+  it('fills the corner between a landing and a stair from two lines', () => {
+    const down = line('down', { x: 0, y: 120 }, { x: 0, y: 145 });
+    expect(closeAgainstShapes([landing, ...treads, down], 'down', scale, 2)).toBeNull();
+    const objects = [landing, ...treads, down, line('across', { x: 0, y: 145 }, { x: 90, y: 145 })];
+    expect(closeLineQuad(objects, 'across', 2, ['down', 'across'])).toBeNull();
+    const closed = closeAgainstShapes(objects, 'across', scale, 2);
+    expect(closed?.removeIds.sort()).toEqual(['across', 'down']);
+    expect(closed?.shapes).toHaveLength(1);
+    expect(box(closed!.shapes[0])).toEqual({ x: 0, y: 120, wIn: 36, dIn: 10 });
+  });
+
+  it('meets a tread partway along and a little short of the edge', () => {
+    const objects = [
+      landing,
+      ...treads,
+      line('down', { x: 0, y: 121 }, { x: 0, y: 180 }),
+      line('across', { x: 0, y: 180 }, { x: 88.8, y: 180 }),
+    ];
+    const closed = closeAgainstShapes(objects, 'across', scale, 2);
+    expect(closed?.shapes).toHaveLength(1);
+    expect(closed?.shapes[0]).toHaveLength(4);
+    expect(box(closed!.shapes[0])).toMatchObject({ x: 0, y: 120, dIn: 24 });
+  });
+
+  it('closes against a stair placed with the stair tool', () => {
+    const flight = { id: 'f', type: 'flight', x: 115, y: 120, widthIn: 20, lengthIn: 40, rotation: 90, treadCount: 4 } as PlanObject;
+    const objects = [
+      landing,
+      flight,
+      line('down', { x: 0, y: 120 }, { x: 0, y: 170 }),
+      line('across', { x: 0, y: 170 }, { x: 90, y: 170 }),
+    ];
+    expect(box(closeAgainstShapes(objects, 'across', scale, 2)!.shapes[0])).toEqual({ x: 0, y: 120, wIn: 36, dIn: 20 });
+  });
+
+  it('keeps a long line that only partly borders the new shape', () => {
+    const objects = [
+      landing,
+      line('stringer', { x: 90, y: 120 }, { x: 90, y: 400 }),
+      line('down', { x: 0, y: 120 }, { x: 0, y: 145 }),
+      line('across', { x: 0, y: 145 }, { x: 90, y: 145 }),
+    ];
+    const closed = closeAgainstShapes(objects, 'across', scale, 2);
+    expect(closed?.shapes).toHaveLength(1);
+    expect(closed?.removeIds.sort()).toEqual(['across', 'down']);
+  });
+
+  it('leaves solid areas and open lines alone', () => {
+    const inside = line('in', { x: 0, y: 0 }, { x: 100, y: 120 });
+    expect(closeAgainstShapes([landing, inside], 'in', scale, 2)).toBeNull();
+    const bridge = line('bridge', { x: 210, y: 60 }, { x: 300, y: 60 });
+    const other = rect({ id: 'other', x: 300, y: 0, wIn: 24, dIn: 48 });
+    expect(closeAgainstShapes([landing, other, bridge], 'bridge', scale, 2)).toBeNull();
+  });
+
+  it('fills both sides when a line divides an open pocket', () => {
+    const objects = [
+      rect({ id: 'top', x: 0, y: 0, wIn: 80, dIn: 10 }),
+      rect({ id: 'left', x: 0, y: 25, wIn: 10, dIn: 40 }),
+      rect({ id: 'right', x: 175, y: 25, wIn: 10, dIn: 40 }),
+      rect({ id: 'bottom', x: 0, y: 125, wIn: 80, dIn: 10 }),
+      line('mid', { x: 100, y: 25 }, { x: 100, y: 125 }),
+    ];
+    const closed = closeAgainstShapes(objects, 'mid', scale, 2);
+    expect(closed?.shapes).toHaveLength(2);
+    expect(closed?.removeIds).toEqual(['mid']);
   });
 });
 
